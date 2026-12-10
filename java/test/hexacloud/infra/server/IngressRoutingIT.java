@@ -30,7 +30,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-public class IngressRoutingTest {
+public class IngressRoutingIT {
 
     private HttpServer backend1;
     private HttpServer backend2;

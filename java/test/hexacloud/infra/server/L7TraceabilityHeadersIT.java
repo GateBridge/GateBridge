@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-public class L7TraceabilityHeadersTest {
+public class L7TraceabilityHeadersIT {
 
     private int findFreePort() throws Exception {
         for (int i = 0; i < 50; i++) {

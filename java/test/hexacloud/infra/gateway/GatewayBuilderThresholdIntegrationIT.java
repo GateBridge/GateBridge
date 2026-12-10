@@ -4,7 +4,7 @@ import hexacloud.core.ports.GatewayBuilderPort;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
-public class GatewayBuilderThresholdIntegrationTest {
+public class GatewayBuilderThresholdIntegrationIT {
 
     @Test
     void testBuilderExposesThresholdConfiguration() {

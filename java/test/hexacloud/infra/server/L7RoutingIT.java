@@ -26,7 +26,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-public class L7RoutingTest {
+public class L7RoutingIT {
 
     private HttpServer backend1;
     private HttpServer backend2;

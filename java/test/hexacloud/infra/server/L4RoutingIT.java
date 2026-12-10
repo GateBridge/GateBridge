@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-public class L4RoutingTest {
+public class L4RoutingIT {
 
     private ServerSocket backendServer1;
     private ServerSocket backendServer2;

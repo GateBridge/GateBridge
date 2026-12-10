@@ -19,7 +19,7 @@ import hexacloud.core.event.EventFormat;
 import hexacloud.core.model.PingProtocol;
 import hexacloud.core.server.route.RouteRegistry;
 
-public class WsTransportTest {
+public class WsTransportIT {
 
     @Test
     public void testWebSocketHandshakeAndEventStream() throws Exception {

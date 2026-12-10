@@ -15,7 +15,7 @@ import hexacloud.core.cluster.Cluster;
 import hexacloud.core.server.route.ClusterController;
 import hexacloud.core.server.route.RouteRegistry;
 
-public class UndertowManagementTransportTest {
+public class UndertowManagementTransportIT {
 
     private UndertowManagementTransport managementTransport;
     private RouteRegistry routeRegistry;

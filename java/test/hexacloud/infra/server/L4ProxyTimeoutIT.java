@@ -11,7 +11,7 @@ import java.net.SocketTimeoutException;
 import java.util.Collections;
 import static org.junit.jupiter.api.Assertions.*;
 
-public class L4ProxyTimeoutTest {
+public class L4ProxyTimeoutIT {
     @Test
     public void testTcpSoTimeoutTriggered() throws Exception {
         int backendPort;

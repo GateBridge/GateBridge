@@ -29,7 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-public class ConnectionLifecycleIntegrationTest {
+public class ConnectionLifecycleIntegrationIT {
 
     private Cluster testCluster;
     private ServerManager serverManager;
