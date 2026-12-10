@@ -23,13 +23,13 @@ RUN --mount=type=cache,target=/root/.m2 \
 # 2. Runtime
 FROM eclipse-temurin:21-jre-noble
 
-# Usuário não-root para execução em produção
+# Non-root user for production execution
 RUN groupadd -r gatebridge && useradd -r -g gatebridge -d /app -s /sbin/nologin gatebridge
 
 WORKDIR /app
 COPY --from=build /src/target/gatebridge-core-1.4.9-release.jar /app/gatebridge-core-1.4.9-release.jar
 
-# Porta do gateway (4001) e da upstream (3001)
+# Gateway port (4001) and upstream port (3001)
 EXPOSE 4001 3001
 
 ENV JAVA_OPTS="-Xms512m -Xmx1g -XX:+UseG1GC -XX:+AlwaysPreTouch -XX:+ExitOnOutOfMemoryError"

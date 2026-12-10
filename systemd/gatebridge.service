@@ -16,7 +16,7 @@ RestartSec=5
 StartLimitBurst=5
 StartLimitIntervalSec=60
 
-# Variáveis de ambiente do GateBridge
+# GateBridge environment variables
 Environment="GB_BASE_PORT=4001"
 Environment="GB_ROLE=gateway"
 Environment="GB_UPSTREAMS=127.0.0.1:3001"
@@ -24,14 +24,14 @@ Environment="GB_ROUTE=/proxy/**"
 Environment="GB_TARGET_PATH=/hello"
 Environment="JAVA_OPTS=-Xms512m -Xmx1g -XX:+UseG1GC -XX:+AlwaysPreTouch -XX:+ExitOnOutOfMemoryError"
 
-# Limites de recursos (CPU e memória)
+# Resource limits (CPU and memory)
 CPUWeight=1024
 MemoryMax=2G
 MemorySwapMax=0
 LimitNOFILE=1048576
 LimitNPROC=65536
 
-# Hardening básico
+# Basic hardening
 NoNewPrivileges=true
 ProtectSystem=full
 ProtectHome=true
