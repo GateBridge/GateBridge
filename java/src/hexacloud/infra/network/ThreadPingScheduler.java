@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 import hexacloud.core.cluster.event.ClusterEvent;
@@ -24,13 +25,13 @@ import hexacloud.core.config.ClusterConfig;
  */
 public class ThreadPingScheduler {
 
-    private ScheduledExecutorService scheduler;
+    private volatile ScheduledExecutorService scheduler;
     private int interval = ClusterConfig.DEFAULT_PING_INTERVAL_SECONDS;
     private volatile int failureThreshold = ClusterConfig.DEFAULT_FAILURE_THRESHOLD;
     private volatile int recoveryThreshold = ClusterConfig.DEFAULT_RECOVERY_THRESHOLD;
 
-    private final ConcurrentHashMap<String, Integer> failureCounters = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, Integer> recoveryCounters = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, AtomicInteger> failureCounters = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, AtomicInteger> recoveryCounters = new ConcurrentHashMap<>();
 
     private final String clusterName;
     private final PingClientPort pingClient;
@@ -55,19 +56,21 @@ public class ThreadPingScheduler {
     
     public void startPingScheduler(Supplier<List<ServerNode>> clusterSupplier) {
 
-        if(scheduler == null || scheduler.isShutdown()) {
-            scheduler = ThreadManager.newScheduledThreadPool(ClusterConfig.SCHEDULER_THREAD_POOL_SIZE, "ping-scheduler-");
-            scheduler.scheduleAtFixedRate(() -> {
-                try {
-                    for(ServerNode node : clusterSupplier.get()) {
-                        if(node != null) {
-                            pingClusterNode(node);
+        synchronized (this) {
+            if(scheduler == null || scheduler.isShutdown()) {
+                scheduler = ThreadManager.newScheduledThreadPool(ClusterConfig.SCHEDULER_THREAD_POOL_SIZE, "ping-scheduler-");
+                scheduler.scheduleAtFixedRate(() -> {
+                    try {
+                        for(ServerNode node : clusterSupplier.get()) {
+                            if(node != null) {
+                                pingClusterNode(node);
+                            }
                         }
+                    } catch (Exception e) {
+                        DebugUtils.error(clusterName, null, "Unexpected error in ping scheduler execution", e);
                     }
-                } catch (Exception e) {
-                    DebugUtils.error(clusterName, null, "Unexpected error in ping scheduler execution", e);
-                }
-            }, 0, this.interval, java.util.concurrent.TimeUnit.SECONDS);
+                }, 0, this.interval, java.util.concurrent.TimeUnit.SECONDS);
+            }
         }
     }
 
@@ -108,18 +111,18 @@ public class ThreadPingScheduler {
     public void evaluatePingOutcome(ServerNode node, NodeStatus resultStatus) {
         String nodeId = node.getId();
         if (resultStatus == NodeStatus.ONLINE) {
-            failureCounters.put(nodeId, 0);
-            int successes = recoveryCounters.compute(nodeId, (k, v) -> v == null ? 1 : v + 1);
-            if (node.status() != NodeStatus.ONLINE && successes >= recoveryThreshold) {
-                recoveryCounters.put(nodeId, 0);
+            failureCounters.compute(nodeId, (k, v) -> v == null ? new AtomicInteger(0) : v).set(0);
+            AtomicInteger successes = recoveryCounters.computeIfAbsent(nodeId, k -> new AtomicInteger());
+            int s = successes.incrementAndGet();
+            if (node.status() != NodeStatus.ONLINE && s >= recoveryThreshold && successes.compareAndSet(s, 0)) {
                 eventManager.dispatch(new NodeStatusChanged(node.getFullHost(), NodeStatus.ONLINE, nodeId));
                 DebugUtils.info("Dispatching NodeStatusChanged ONLINE event for node " + node.getFullHost() + " (" + nodeId + ")");
             }
         } else {
-            recoveryCounters.put(nodeId, 0);
-            int failures = failureCounters.compute(nodeId, (k, v) -> v == null ? 1 : v + 1);
-            if (node.status() != NodeStatus.OFFLINE && failures >= failureThreshold) {
-                failureCounters.put(nodeId, 0);
+            recoveryCounters.compute(nodeId, (k, v) -> v == null ? new AtomicInteger(0) : v).set(0);
+            AtomicInteger failures = failureCounters.computeIfAbsent(nodeId, k -> new AtomicInteger());
+            int f = failures.incrementAndGet();
+            if (node.status() != NodeStatus.OFFLINE && f >= failureThreshold && failures.compareAndSet(f, 0)) {
                 eventManager.dispatch(new NodeStatusChanged(node.getFullHost(), NodeStatus.OFFLINE, nodeId));
                 DebugUtils.info("Dispatching NodeStatusChanged OFFLINE event for node " + node.getFullHost() + " (" + nodeId + ")");
             }
