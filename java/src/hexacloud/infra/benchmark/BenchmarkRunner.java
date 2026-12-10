@@ -686,8 +686,16 @@ public class BenchmarkRunner {
                 medCpu, medHeap, medGcCount, medGcTime, medThreads
         );
 
-        String status = determinePointHealthStatus(medErrorPct, medP99);
-        boolean stopped = medErrorPct > 1.0 || medP99 > 2000;
+        String status;
+        if (medTotal == 0) {
+            // No requests were measured (e.g. bounded native-thread pool could not
+            // execute any client within the measurement window). Treat as FAILED
+            // so the step is not incorrectly reported as STABLE.
+            status = "FAILED";
+        } else {
+            status = determinePointHealthStatus(medErrorPct, medP99);
+        }
+        boolean stopped = medTotal == 0 || medErrorPct > 1.0 || medP99 > 2000;
 
         return new StepResult(stepIndex, concurrency, medTotal, medGoodput, medCap503, medOtherErr, medErr,
                 medThroughputRps, medGoodputRps, medP50, medP90, medP95, medP99, medP999, medErrorPct,
