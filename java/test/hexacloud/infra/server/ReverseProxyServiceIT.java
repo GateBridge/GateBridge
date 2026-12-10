@@ -5,6 +5,7 @@ import hexacloud.core.model.NodeStatus;
 import hexacloud.core.model.ServerNode;
 import hexacloud.core.server.filter.HttpRequest;
 import hexacloud.core.server.filter.HttpResponse;
+import hexacloud.core.utils.common.JdkCompat;
 import hexacloud.core.utils.network.HttpProxyClient;
 import hexacloud.core.utils.network.ProxyResponse;
 import org.junit.jupiter.api.Test;
@@ -36,10 +37,10 @@ public class ReverseProxyServiceIT {
         HttpResponse res = mock(HttpResponse.class);
 
         // Immutable map and immutable list in req.getHeaders()
-        List<String> immutableXff = List.of("10.0.0.1");
-        Map<String, List<String>> originalHeaders = Map.of(
+        List<String> immutableXff = JdkCompat.immutableList("10.0.0.1");
+        Map<String, List<String>> originalHeaders = JdkCompat.immutableMap(
                 "x-forwarded-for", immutableXff,
-                "Host", List.of("example.com")
+                "Host", JdkCompat.immutableList("example.com")
         );
 
         when(req.getHeaders()).thenReturn(originalHeaders);
@@ -64,14 +65,14 @@ public class ReverseProxyServiceIT {
         // Check case-insensitive match on "x-forwarded-for"
         assertTrue(sentHeaders.containsKey("x-forwarded-for"));
         List<String> xffValues = sentHeaders.get("x-forwarded-for");
-        assertEquals(List.of("10.0.0.1", "192.168.1.1"), xffValues);
+        assertEquals(JdkCompat.immutableList("10.0.0.1", "192.168.1.1"), xffValues);
 
         // Verify original immutable list was NOT mutated
-        assertEquals(List.of("10.0.0.1"), immutableXff);
+        assertEquals(JdkCompat.immutableList("10.0.0.1"), immutableXff);
 
         // Check new header addition (X-Forwarded-Proto)
         assertTrue(sentHeaders.containsKey("X-Forwarded-Proto"));
-        assertEquals(List.of("http"), sentHeaders.get("X-Forwarded-Proto"));
+        assertEquals(JdkCompat.immutableList("http"), sentHeaders.get("X-Forwarded-Proto"));
     }
 
     @Test

@@ -5,6 +5,7 @@ import hexacloud.core.model.NodeStatus;
 import hexacloud.core.model.ServerNode;
 import hexacloud.core.server.ServerManager;
 import hexacloud.core.server.route.RouteRegistry;
+import hexacloud.core.utils.common.JdkCompat;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -66,7 +67,7 @@ public class L4RoutingIT {
 
         // Start TcpProxyTransport
         transport = new TcpProxyTransport();
-        transport.listen(proxyPort, new RouteRegistry(), java.util.List.of(testCluster), new ArrayList<>());
+        transport.listen(proxyPort, new RouteRegistry(), JdkCompat.immutableList(testCluster), new ArrayList<>());
 
         waitUntilRunning(transport);
     }

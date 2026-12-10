@@ -108,7 +108,7 @@ jobs:
       - name: Verify compilation and run test suite
         run: |
           if [ "${{ matrix.java }}" = "8" ]; then
-            mvn -B clean verify -Pjava8 -DskipTests
+            mvn -B clean verify -Pjava8
           else
             mvn -B clean verify -Pjava17
           fi

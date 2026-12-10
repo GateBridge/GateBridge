@@ -301,7 +301,6 @@
                 <maven.compiler.source>1.8</maven.compiler.source>
                 <maven.compiler.target>1.8</maven.compiler.target>
                 <project.sources.dir>target/generated-sources/overlay</project.sources.dir>
-                <maven.test.skip>true</maven.test.skip>
             </properties>
         </profile>
 

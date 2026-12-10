@@ -7,6 +7,7 @@ import hexacloud.core.cluster.Cluster;
 import hexacloud.core.model.NodeStatus;
 import hexacloud.core.model.ServerNode;
 import hexacloud.core.server.route.RouteRegistry;
+import hexacloud.core.utils.common.JdkCompat;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -106,7 +107,7 @@ public class L7RoutingIT {
         });
 
         transport = new HttpTransport();
-        transport.listen(gatewayPort, registry, java.util.List.of(testCluster), new ArrayList<>());
+        transport.listen(gatewayPort, registry, JdkCompat.immutableList(testCluster), new ArrayList<>());
 
         waitUntilRunning(transport);
     }

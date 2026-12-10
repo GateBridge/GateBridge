@@ -1,6 +1,7 @@
 package hexacloud.core.server.filter;
 
 import org.junit.jupiter.api.Test;
+import hexacloud.core.utils.common.JdkCompat;
 import java.util.ArrayList;
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
@@ -26,6 +27,6 @@ public class FilterChainTest {
 
         chain.doFilter(null, null);
 
-        assertEquals(List.of("filter-1", "filter-2", "target-route"), executionLog);
+        assertEquals(JdkCompat.immutableList("filter-1", "filter-2", "target-route"), executionLog);
     }
 }

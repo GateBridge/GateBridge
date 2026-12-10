@@ -4,6 +4,7 @@ import hexacloud.core.cluster.Cluster;
 import hexacloud.core.model.NodeStatus;
 import hexacloud.core.model.ServerNode;
 import hexacloud.core.server.route.RouteRegistry;
+import hexacloud.core.utils.common.JdkCompat;
 import org.junit.jupiter.api.Test;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -37,7 +38,7 @@ public class L4ProxyTimeoutIT {
 
         TcpProxyTransport transport = new TcpProxyTransport();
         transport.setSoTimeout(500); // 500ms timeout
-        transport.listen(proxyPort, new RouteRegistry(), java.util.List.of(cluster), Collections.emptyList());
+        transport.listen(proxyPort, new RouteRegistry(), JdkCompat.immutableList(cluster), Collections.emptyList());
 
         // Wait a bit for transport to start listening
         long deadline = System.currentTimeMillis() + 2000;

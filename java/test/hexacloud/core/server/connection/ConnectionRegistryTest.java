@@ -2,6 +2,7 @@ package hexacloud.core.server.connection;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import hexacloud.core.utils.common.JdkCompat;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -44,7 +45,7 @@ public class ConnectionRegistryTest {
         assertTrue(registry.containsConnection("conn-1"));
         assertEquals(1, registry.getActiveConnectionCount());
         assertSame(ctx, registry.getConnection("conn-1"));
-        assertEquals(List.of("conn-1"), connectedIds);
+        assertEquals(JdkCompat.immutableList("conn-1"), connectedIds);
     }
 
     @Test
@@ -74,7 +75,7 @@ public class ConnectionRegistryTest {
 
         registry.touchConnection("conn-touch");
 
-        assertEquals(List.of("conn-touch"), heartbeats);
+        assertEquals(JdkCompat.immutableList("conn-touch"), heartbeats);
         assertTrue(ctx.getLastActiveMs() > initialActive);
     }
 
@@ -110,7 +111,7 @@ public class ConnectionRegistryTest {
         assertTrue(closed.get(), "onClose hook should be invoked on unregister");
         assertFalse(registry.containsConnection("conn-unreg"));
         assertEquals(0, registry.getActiveConnectionCount());
-        assertEquals(List.of("conn-unreg"), disconnectedIds);
+        assertEquals(JdkCompat.immutableList("conn-unreg"), disconnectedIds);
     }
 
     @Test
@@ -149,7 +150,7 @@ public class ConnectionRegistryTest {
         assertEquals(1, registry.getActiveConnectionCount());
         assertFalse(registry.containsConnection("conn-old"));
         assertTrue(registry.containsConnection("conn-new"));
-        assertEquals(List.of("conn-old"), disconnected);
+        assertEquals(JdkCompat.immutableList("conn-old"), disconnected);
     }
 
     @Test
