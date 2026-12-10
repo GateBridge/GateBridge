@@ -34,7 +34,7 @@ public class Cluster {
     private String clusterName = ClusterConfig.DEFAULT_CLUSTER_NAME;
     private String clusterUri = ClusterConfig.DEFAULT_CLUSTER_URI;
     private List<ServerNode> tempCluster;
-    private boolean batchMode = false;
+    private volatile boolean batchMode = false;
     private volatile RoutingMode routingMode = RoutingMode.TELEMETRY_ONLY;
 
     private final java.util.Set<String> staticNodes = java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -85,9 +85,10 @@ public class Cluster {
     }
 
     public void registerServer(ServerNode node) {
+        if (node == null) return;
+        boolean added = false;
         lock.lock();
         try {
-            if (node == null) return;
             if (!batchMode && this.tempCluster != null && !this.tempCluster.isEmpty()) {
                 DebugUtils.error(this.clusterName, null, "Cannot register a new server while there are stopped servers in the cluster. Please register all stopped servers first.");
                 return;
@@ -114,16 +115,23 @@ public class Cluster {
                 node.name(), host, node.port(), node.status(), node.isExternal(),
                 node.pingProtocol(), node.pingPath(), node.pingHeaderName(), node.pingHeaderValue(), node.isDynamic(), node.telemetryOnly(), node.routingProtocol()
             );
-            addClusterNode(validNode);
+            added = addClusterNode(validNode);
         } finally {
             lock.unlock();
+        }
+        if (added && !batchMode) {
+            if (eventManager != null) {
+                eventManager.dispatch(new NodeRegistered(node));
+            }
+            ClusterStatePersistence.saveState();
         }
     }
 
     public void registerLoadedServer(ServerNode node) {
+        if (node == null) return;
+        boolean added = false;
         lock.lock();
         try {
-            if (node == null) return;
             String host = validHost(node.host());
             if (host == null) return;
 
@@ -136,13 +144,20 @@ public class Cluster {
                 node.name(), host, node.port(), node.status(), node.isExternal(),
                 node.pingProtocol(), node.pingPath(), node.pingHeaderName(), node.pingHeaderValue(), node.isDynamic(), node.telemetryOnly(), node.routingProtocol()
             );
-            addClusterNode(validNode);
+            added = addClusterNode(validNode);
         } finally {
             lock.unlock();
+        }
+        if (added && !batchMode) {
+            if (eventManager != null) {
+                eventManager.dispatch(new NodeRegistered(node));
+            }
+            ClusterStatePersistence.saveState();
         }
     }
 
     public void endBootstrapPhase() {
+        boolean pruned = false;
         lock.lock();
         try {
             this.bootstrapMode = false;
@@ -157,13 +172,14 @@ public class Cluster {
                     cluster.remove(nodeId);
                     staticNodes.remove(nodeId);
                     persistedStaticNodes.remove(nodeId);
-                }
-                if (!toPrune.isEmpty()) {
-                    hexacloud.core.config.ClusterStatePersistence.saveState();
+                    pruned = true;
                 }
             }
         } finally {
             lock.unlock();
+        }
+        if (pruned) {
+            ClusterStatePersistence.saveState();
         }
     }
 
@@ -186,22 +202,33 @@ public class Cluster {
     }
 
     public void deregisterServer(String fullHost) {
+        DebugUtils.info("Deregistering server " + fullHost);
+        boolean removed = false;
         lock.lock();
         try {
-            DebugUtils.info("Deregistering server " + fullHost);
-            removeClusterNode(fullHost);
+            removed = removeClusterNode(fullHost);
         } finally {
             lock.unlock();
+        }
+        if (removed && !batchMode) {
+            if (eventManager != null) {
+                eventManager.dispatch(new hexacloud.core.cluster.event.ClusterEvent.NodeDeregistered(fullHost));
+            }
+            ClusterStatePersistence.saveState();
         }
     }
 
     public void deregisterLastServer() {
+        DebugUtils.info("Deregistering last server in the cluster");
+        boolean removed = false;
         lock.lock();
         try {
-            DebugUtils.info("Deregistering last server in the cluster");
-            removeClusterNode();
+            removed = removeClusterNode();
         } finally {
             lock.unlock();
+        }
+        if (removed && !batchMode) {
+            ClusterStatePersistence.saveState();
         }
     }
 
@@ -312,18 +339,20 @@ public class Cluster {
      */
     public void updateServerNode(ServerNode updatedNode) {
         if (updatedNode == null) return;
+        boolean updated = false;
         lock.lock();
         try {
             String key = updatedNode.getId();
             if (this.cluster.containsKey(key)) {
                 this.cluster.put(key, updatedNode);
                 DebugUtils.info("Updated server node configuration: " + updatedNode);
-                if (!batchMode) {
-                    ClusterStatePersistence.saveState();
-                }
+                updated = true;
             }
         } finally {
             lock.unlock();
+        }
+        if (updated && !batchMode) {
+            ClusterStatePersistence.saveState();
         }
     }
 
@@ -359,14 +388,17 @@ public class Cluster {
                 this.tempCluster = null;
             }
             this.batchMode = false;
-            ClusterStatePersistence.saveState();
         } finally {
             this.batchMode = false;
             lock.unlock();
         }
+        if (!batchMode) {
+            ClusterStatePersistence.saveState();
+        }
     }
 
     private void centralizedRegister(int port, String host, NodeStatus status, boolean isExternal) {
+        boolean added = false;
         lock.lock();
         try {
             if (!batchMode && this.tempCluster != null && !this.tempCluster.isEmpty()) {
@@ -375,57 +407,48 @@ public class Cluster {
             }
             DebugUtils.info("Registering server on host: " + host + ", port: " + port);
             host = validHost(host);
-            addClusterNode(new ServerNode(host, port, status, isExternal));
+            added = addClusterNode(new ServerNode(host, port, status, isExternal));
         } finally {
             lock.unlock();
         }
-    }
-
-    private void addClusterNode(ServerNode node) {
-        if (!validServer(node)) { return; }
-
-        if (cluster.size() >= ClusterConfig.MAX_CLUSTER_SIZE) {
-            DebugUtils.error(this.clusterName, null, "Cluster is full. Cannot add more nodes.");
-            return;
-        }
-
-        cluster.put(node.getId(), node);
-        if (eventManager != null) {
-            eventManager.dispatch(new NodeRegistered(node));
-        }
-        if (!batchMode) {
+        if (added && !batchMode) {
             ClusterStatePersistence.saveState();
         }
     }
+
+    private boolean addClusterNode(ServerNode node) {
+        if (!validServer(node)) { return false; }
+
+        if (cluster.size() >= ClusterConfig.MAX_CLUSTER_SIZE) {
+            DebugUtils.error(this.clusterName, null, "Cluster is full. Cannot add more nodes.");
+            return false;
+        }
+
+        cluster.put(node.getId(), node);
+        return true;
+    }
     
-    private void removeClusterNode() {
+    private boolean removeClusterNode() {
         if (cluster.isEmpty()) {
             DebugUtils.error(this.clusterName, null, "Cluster is empty. No nodes to remove.");
-            return;
+            return false;
         }
+        final boolean[] removed = {false};
         cluster.keySet().stream()
             .reduce((first, second) -> second)
             .ifPresent(lastKey -> {
                 cluster.remove(lastKey);
-                if (eventManager != null) {
-                    eventManager.dispatch(new hexacloud.core.cluster.event.ClusterEvent.NodeDeregistered(lastKey));
-                }
-                if (!batchMode) {
-                    ClusterStatePersistence.saveState();
-                }
+                removed[0] = true;
             });
+        return removed[0];
     }
 
-    private void removeClusterNode(String nodeId) {
+    private boolean removeClusterNode(String nodeId) {
         if (cluster.containsKey(nodeId)) {
             cluster.remove(nodeId);
-            if (eventManager != null) {
-                eventManager.dispatch(new hexacloud.core.cluster.event.ClusterEvent.NodeDeregistered(nodeId));
-            }
-            if (!batchMode) {
-                ClusterStatePersistence.saveState();
-            }
+            return true;
         }
+        return false;
     }
 
     private String validHost(String host) {
