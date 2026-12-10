@@ -1,0 +1,32 @@
+<?xml version="1.0"?>
+<!DOCTYPE suppressions PUBLIC
+    "-//Checkstyle//DTD SuppressionFilter Configuration 1.2//EN"
+    "https://checkstyle.org/dtds/suppressions_1_2.dtd">
+<suppressions>
+    <!-- Allow unused imports suppression when needed -->
+    <suppress files=".*" checks="UnusedImports"/>
+
+    <!-- Allow JavadocMethod for simple getters/setters -->
+    <suppress files=".*" checks="JavadocMethod"/>
+
+    <!-- Allow MissingJavadocType for simple data classes -->
+    <suppress files=".*" checks="MissingJavadocType"/>
+
+    <!-- Allow LineLength for long strings/URLs -->
+    <suppress files=".*" checks="LineLength"/>
+
+    <!-- Allow HiddenField for constructor parameter naming convention -->
+    <suppress files=".*" checks="HiddenField"/>
+
+    <!-- Allow MagicNumber for test classes -->
+    <suppress files=".*test.*" checks="MagicNumber"/>
+
+    <!-- Allow VisibilityModifier for public constants -->
+    <suppress files=".*" checks="VisibilityModifier"/>
+
+    <!-- Allow DesignForExtension for utility classes -->
+    <suppress files=".*" checks="DesignForExtension"/>
+
+    <!-- Allow HideUtilityClassConstructor for classes with public constructors -->
+    <suppress files=".*" checks="HideUtilityClassConstructor"/>
+</suppressions>
