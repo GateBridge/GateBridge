@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
+import java.io.PrintWriter;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.util.Collections;
@@ -71,7 +72,7 @@ public class WrappersTest {
         assertTrue(response.isCommitted());
         verify(exchange).sendResponseHeaders(200, 0);
 
-        var writer = response.getWriter();
+        PrintWriter writer = response.getWriter();
         assertNotNull(writer);
         assertTrue(response.isCommitted());
 

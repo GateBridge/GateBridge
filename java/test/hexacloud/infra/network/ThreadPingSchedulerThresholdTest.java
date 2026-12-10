@@ -3,6 +3,7 @@ package hexacloud.infra.network;
 import hexacloud.core.cluster.event.ClusterEventBusManager;
 import hexacloud.core.cluster.event.ClusterEvent;
 import hexacloud.core.cluster.event.ClusterListener;
+import hexacloud.core.utils.common.Casts;
 import hexacloud.core.model.NodeStatus;
 import hexacloud.core.model.ServerNode;
 import org.junit.jupiter.api.Test;
@@ -17,11 +18,11 @@ public class ThreadPingSchedulerThresholdTest {
         AtomicInteger offlineEventCount = new AtomicInteger(0);
 
         ClusterListener listener = event -> {
-            if (event instanceof ClusterEvent.NodeStatusChanged statusEvent) {
+            Casts.match(event).when(ClusterEvent.NodeStatusChanged.class, statusEvent -> {
                 if (statusEvent.status() == NodeStatus.OFFLINE) {
                     offlineEventCount.incrementAndGet();
                 }
-            }
+            });
         };
         eventManager.sub(ClusterEvent.NodeStatusChanged.class, listener);
 
@@ -49,11 +50,11 @@ public class ThreadPingSchedulerThresholdTest {
         AtomicInteger onlineEventCount = new AtomicInteger(0);
 
         ClusterListener listener = event -> {
-            if (event instanceof ClusterEvent.NodeStatusChanged statusEvent) {
+            Casts.match(event).when(ClusterEvent.NodeStatusChanged.class, statusEvent -> {
                 if (statusEvent.status() == NodeStatus.ONLINE) {
                     onlineEventCount.incrementAndGet();
                 }
-            }
+            });
         };
         eventManager.sub(ClusterEvent.NodeStatusChanged.class, listener);
 
