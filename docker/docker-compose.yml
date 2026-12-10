@@ -1,0 +1,63 @@
+# GateBridge production Docker Compose (gateway + upstream).
+# Não é o compose de bench (docker-compose.bench.yml).
+#
+#   docker compose -f docker/docker-compose.yml up -d
+#
+name: gatebridge-prod
+
+services:
+  upstream:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: gatebridge:1.4.9-release
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    environment:
+      GB_ROLE: upstream
+      GB_BASE_PORT: "3001"
+      JAVA_OPTS: >-
+        -Xms256m -Xmx512m
+        -XX:+UseG1GC -XX:+AlwaysPreTouch -XX:+ExitOnOutOfMemoryError
+    ulimits:
+      nofile:
+        soft: 1048576
+        hard: 1048576
+    healthcheck:
+      test: ["CMD", "sh", "-c", "java $JAVA_OPTS -jar /app/gatebridge-core-1.4.9-release.jar --health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  gateway:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: gatebridge:1.4.9-release
+    restart: unless-stopped
+    depends_on:
+      upstream:
+        condition: service_healthy
+    ports:
+      - "4001:4001"
+    environment:
+      GB_ROLE: gateway
+      GB_BASE_PORT: "4001"
+      GB_UPSTREAMS: "upstream:3001"
+      GB_ROUTE: /proxy/**
+      GB_TARGET_PATH: /hello
+      JAVA_OPTS: >-
+        -Xms512m -Xmx1g
+        -XX:+UseG1GC -XX:+AlwaysPreTouch -XX:+ExitOnOutOfMemoryError
+    ulimits:
+      nofile:
+        soft: 1048576
+        hard: 1048576
+    healthcheck:
+      test: ["CMD", "sh", "-c", "java $JAVA_OPTS -jar /app/gatebridge-core-1.4.9-release.jar --health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
