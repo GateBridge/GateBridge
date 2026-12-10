@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<!DOCTYPE module PUBLIC
+    "-//Checkstyle//DTD Checkstyle Configuration 1.3//EN"
+    "https://checkstyle.org/dtds/configuration_1_3.dtd">
+
+<module name="Checker">
+
+    <property name="severity" value="error"/>
+    <property name="fileExtensions" value="java"/>
+
+    <module name="SuppressionFilter">
+        <property name="file" value="checkstyle-suppressions.xml"/>
+    </module>
+
+    <!-- File-level checks -->
+    <module name="LineLength">
+        <property name="max" value="160"/>
+    </module>
+
+    <module name="TreeWalker">
+        <module name="OneStatementPerLine"/>
+        <module name="EmptyLineSeparator"/>
+        <module name="VisibilityModifier"/>
+        <module name="UnusedImports"/>
+        <module name="RedundantImport"/>
+    </module>
+
+</module>
