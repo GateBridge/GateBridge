@@ -18,3 +18,4 @@ For an in-depth breakdown of system internals, Loom concurrency, request lifecyc
 - [Custom Events](events.md) — how to define and dispatch custom events, how to register event listener controllers, and built-in event behavior.
 - [Examples](examples.md) — practical bootstrap and event wiring patterns for GateBridge.
 - [Logging System](logging.md) — how to integrate logging adapters (like Log4j2), log levels, and TUI redirection.
+- [Security Guide](security.md) — authentication, rate limiting, IP restriction, CORS, secrets, TLS/SSL, Telnet surface, and public endpoints.
