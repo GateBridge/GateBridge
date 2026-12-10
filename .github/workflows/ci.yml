@@ -110,7 +110,7 @@ jobs:
           if [ "${{ matrix.java }}" = "8" ]; then
             mvn -B clean verify -Pjava8
           else
-            mvn -B clean verify
+            mvn -B clean verify -Pjava17
           fi
 
       - name: Upload surefire test reports on failure
