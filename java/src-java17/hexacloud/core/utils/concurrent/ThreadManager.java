@@ -22,7 +22,7 @@ public class ThreadManager {
      * in an unbounded {@link LinkedBlockingQueue} rather than spawning new threads.</p>
      */
     public static ExecutorService newVirtualThreadPool() {
-        int available = Runtime.availableProcessors();
+        int available = Runtime.getRuntime().availableProcessors();
         int poolSize = Math.max(4, Math.min(256, available * 2));
         ThreadFactory factory = virtualThreadFactory("gatebridge-virtual-fallback");
         return new ThreadPoolExecutor(
