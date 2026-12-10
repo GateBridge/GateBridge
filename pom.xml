@@ -317,6 +317,13 @@
                                 <testExclude>**/ClusterTest.java</testExclude>
                                 <testExclude>**/WsTransportIT.java</testExclude>
                                 <testExclude>**/ConnectionLifecycleIntegrationIT.java</testExclude>
+                                <!-- Mockito 5.x requires Java 11+ (class file version 55);
+                                     exclude from Java 8 test compilation -->
+                                <testExclude>**/UndertowHttpResponseImplTest.java</testExclude>
+                                <testExclude>**/WrappersTest.java</testExclude>
+                                <testExclude>**/EventBusManagerTest.java</testExclude>
+                                <testExclude>**/TokenAuthFilterVersioningTest.java</testExclude>
+                                <testExclude>**/BuiltinFiltersTest.java</testExclude>
                             </testExcludes>
                         </configuration>
                     </plugin>
