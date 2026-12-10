@@ -62,11 +62,12 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.bench
-      target: loadgen
+      target: runtime
     image: ${LOADGEN_IMAGE:-gatebridge-loadgen:local}
     cpuset: ${CPUSET_LG:-6-7}
     depends_on:
       - gateway
+    command: ["bench"]
 
 networks:
   bench:
