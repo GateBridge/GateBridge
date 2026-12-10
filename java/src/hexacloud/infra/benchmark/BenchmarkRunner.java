@@ -364,25 +364,7 @@ public class BenchmarkRunner {
 
     public static boolean checkPreflightConnectivity(String protocol, String target) {
         try {
-            if ("http".equalsIgnoreCase(protocol) || "ws".equalsIgnoreCase(protocol)) {
-                String httpUrl = target.replaceFirst("(?i)^ws://", "http://").replaceFirst("(?i)^wss://", "https://");
-                java.net.http.HttpClient client = java.net.http.HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(1)).build();
-                java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder().uri(java.net.URI.create(httpUrl)).timeout(java.time.Duration.ofSeconds(1)).GET().build();
-                client.send(req, java.net.http.HttpResponse.BodyHandlers.discarding());
-                return true;
-            } else {
-                String host = target;
-                int port = 8080;
-                if (target.contains(":")) {
-                    String[] parts = target.split(":");
-                    host = parts[0];
-                    port = Integer.parseInt(parts[1]);
-                }
-                try (java.net.Socket s = new java.net.Socket()) {
-                    s.connect(new java.net.InetSocketAddress(host, port), 1000);
-                    return true;
-                }
-            }
+            return PreflightConnectivityChecker.check(protocol, target);
         } catch (Exception e) {
             return false;
         }

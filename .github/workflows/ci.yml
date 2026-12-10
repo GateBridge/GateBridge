@@ -84,7 +84,15 @@ jobs:
           cache: maven
 
       - name: Verify compilation and packaging for profile ${{ matrix.profile }}
-        run: mvn -B clean package -P${{ matrix.profile }} -DskipTests
+        run: |
+          if [ "${{ matrix.profile }}" = "java8" ]; then
+            # --release 8 forces the JDK 21 compiler to check that only Java 8
+            # APIs are used. source/target 1.8 alone does not restrict the
+            # available APIs when compiling on a newer JDK.
+            mvn -B clean package -Pjava8 -DskipTests -Dmaven.compiler.release=8
+          else
+            mvn -B clean package -Pjava17 -DskipTests
+          fi
 
   validate-and-test-native-jdk:
     name: Validate & Test (Native JDK ${{ matrix.java }})
