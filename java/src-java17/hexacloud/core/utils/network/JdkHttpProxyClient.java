@@ -27,7 +27,7 @@ public class JdkHttpProxyClient implements HttpProxyClient {
     }
 
     @Override
-    public ProxyResponse proxy(String method, String targetUrl, Map<String, List<String>> headers, InputStream body) throws Exception {
+    public ProxyResponse execute(String targetUrl, String method, Map<String, List<String>> headers, InputStream body, int timeoutMs) throws Exception {
         boolean hasBody = false;
         if (headers != null) {
             List<String> contentLengths = headers.get("Content-Length");
@@ -71,7 +71,7 @@ public class JdkHttpProxyClient implements HttpProxyClient {
         HttpRequest.Builder builder = HttpRequest.newBuilder()
                 .uri(URI.create(targetUrl))
                 .method(method, publisher)
-                .timeout(Duration.ofSeconds(10));
+                .timeout(Duration.ofMillis(timeoutMs > 0 ? timeoutMs : 10000));
 
         if (headers != null) {
             for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
