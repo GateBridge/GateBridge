@@ -18,18 +18,24 @@ public class HttpBenchmarkClient {
 
     private final MetricsCollector metricsCollector;
     private final int timeoutMs;
+    private final String authToken;
 
     public HttpBenchmarkClient(MetricsCollector metricsCollector) {
         this(metricsCollector, Duration.ofSeconds(5));
     }
 
     public HttpBenchmarkClient(MetricsCollector metricsCollector, Duration timeout) {
-        this(metricsCollector, (int) timeout.toMillis());
+        this(metricsCollector, (int) timeout.toMillis(), null);
     }
 
-    public HttpBenchmarkClient(MetricsCollector metricsCollector, int timeoutMs) {
+    public HttpBenchmarkClient(MetricsCollector metricsCollector, String authToken) {
+        this(metricsCollector, Duration.ofSeconds(5), authToken);
+    }
+
+    public HttpBenchmarkClient(MetricsCollector metricsCollector, int timeoutMs, String authToken) {
         this.metricsCollector = metricsCollector;
         this.timeoutMs = timeoutMs;
+        this.authToken = authToken;
     }
 
     public void executeRequest(String targetUrl) {
@@ -59,6 +65,11 @@ public class HttpBenchmarkClient {
                     token = token.substring(0, token.indexOf("&"));
                 }
                 conn.setRequestProperty("X-Cluster-Token", token);
+            }
+
+            // Apply configured auth token (e.g. watashi_secretKey for requireToken)
+            if (authToken != null && !authToken.isEmpty()) {
+                conn.setRequestProperty("X-Cluster-Token", authToken);
             }
 
             statusCode = conn.getResponseCode();

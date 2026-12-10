@@ -30,6 +30,7 @@ public class BenchmarkRunner {
         private int durationSeconds = 10;
         private int runs = 3;
         private int cap = 1500;
+        private String authToken = null;
 
         public String getMode() {
             return mode;
@@ -100,6 +101,14 @@ public class BenchmarkRunner {
 
         public void setCap(int cap) {
             this.cap = cap;
+        }
+
+        public String getAuthToken() {
+            return authToken;
+        }
+
+        public void setAuthToken(String authToken) {
+            this.authToken = authToken;
         }
 
         public int getQuickDurationSeconds() {
@@ -300,6 +309,10 @@ public class BenchmarkRunner {
                 config.setCap(parseCapValue(arg.substring("--cap=".length())));
             } else if (arg.equalsIgnoreCase("--cap") && i + 1 < args.length) {
                 config.setCap(parseCapValue(args[++i]));
+            } else if (arg.startsWith("--auth-token=")) {
+                config.setAuthToken(arg.substring("--auth-token=".length()));
+            } else if (arg.equalsIgnoreCase("--auth-token") && i + 1 < args.length) {
+                config.setAuthToken(args[++i]);
             }
         }
 
@@ -515,7 +528,8 @@ public class BenchmarkRunner {
         CountDownLatch startLatch = new CountDownLatch(1);
         SystemMetricsCollector systemMetricsCollector = new SystemMetricsCollector();
 
-        HttpBenchmarkClient httpClient = "http".equalsIgnoreCase(protocol) ? new HttpBenchmarkClient(metrics) : null;
+        HttpBenchmarkClient httpClient = "http".equalsIgnoreCase(protocol)
+                ? new HttpBenchmarkClient(metrics, config.getAuthToken()) : null;
         TcpBenchmarkClient tcpClient = "tcp".equalsIgnoreCase(protocol) ? new TcpBenchmarkClient(metrics) : null;
         WsBenchmarkClient wsClient = "ws".equalsIgnoreCase(protocol) ? new WsBenchmarkClient(metrics) : null;
         TelnetBenchmarkClient telnetClient = "telnet".equalsIgnoreCase(protocol) ? new TelnetBenchmarkClient(metrics) : null;

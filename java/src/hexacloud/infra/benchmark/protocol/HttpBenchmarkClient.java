@@ -13,14 +13,24 @@ public class HttpBenchmarkClient {
     private final HttpClient httpClient;
     private final MetricsCollector metricsCollector;
     private final Duration timeout;
+    private final String authToken;
 
     public HttpBenchmarkClient(MetricsCollector metricsCollector) {
-        this(metricsCollector, Duration.ofSeconds(5));
+        this(metricsCollector, Duration.ofSeconds(5), null);
     }
 
     public HttpBenchmarkClient(MetricsCollector metricsCollector, Duration timeout) {
+        this(metricsCollector, timeout, null);
+    }
+
+    public HttpBenchmarkClient(MetricsCollector metricsCollector, String authToken) {
+        this(metricsCollector, Duration.ofSeconds(5), authToken);
+    }
+
+    public HttpBenchmarkClient(MetricsCollector metricsCollector, Duration timeout, String authToken) {
         this.metricsCollector = metricsCollector;
         this.timeout = timeout;
+        this.authToken = authToken;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(timeout)
                 .build();
@@ -50,6 +60,11 @@ public class HttpBenchmarkClient {
                     token = token.substring(0, token.indexOf("&"));
                 }
                 reqBuilder.header("X-Cluster-Token", token);
+            }
+
+            // Apply configured auth token (e.g. watashi_secretKey for requireToken)
+            if (authToken != null && !authToken.isEmpty()) {
+                reqBuilder.header("X-Cluster-Token", authToken);
             }
 
             HttpRequest request = reqBuilder.build();
