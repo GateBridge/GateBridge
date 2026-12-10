@@ -27,7 +27,7 @@ public class ServerManager implements ServerOperations {
     private final List<Cluster> clusters;
     protected final ClusterEventBusManager eventManager;
     private final RouteRegistry routeRegistry;
-    private final List<ServerTransport> activeTransports = new ArrayList<>();
+    private final List<ServerTransport> activeTransports = new CopyOnWriteArrayList<>();
     private final List<hexacloud.core.server.filter.HttpFilter> customFilters = new CopyOnWriteArrayList<>();
     private final List<RouteRule> routeRules = new CopyOnWriteArrayList<>();
     private final ConnectionRegistry connectionRegistry = new ConnectionRegistry();
@@ -277,9 +277,11 @@ public class ServerManager implements ServerOperations {
             }
         }
 
-        if (sweeper == null || sweeper.isShutdown()) {
-            sweeper = ThreadManager.newScheduledThreadPool(1, "ConnectionCleaner");
-            sweeper.scheduleAtFixedRate(() -> connectionRegistry.reclaimIdleConnections(tcpSoTimeout), 10, 10, TimeUnit.SECONDS);
+        synchronized (this) {
+            if (sweeper == null || sweeper.isShutdown()) {
+                sweeper = ThreadManager.newScheduledThreadPool(1, "ConnectionCleaner");
+                sweeper.scheduleAtFixedRate(() -> connectionRegistry.reclaimIdleConnections(tcpSoTimeout), 10, 10, TimeUnit.SECONDS);
+            }
         }
 
         if(telnetEnabled) {

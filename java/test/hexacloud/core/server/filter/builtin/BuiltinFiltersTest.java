@@ -132,21 +132,26 @@ public class BuiltinFiltersTest {
     }
 
     @Test
-    public void testTokenAuthFilterQueryParamSuccess() throws Exception {
+    public void testTokenAuthFilterQueryParamIgnored() throws Exception {
         Cluster cluster = mock(Cluster.class);
         HttpRequest request = mock(HttpRequest.class);
         HttpResponse response = mock(HttpResponse.class);
         HttpFilterChain chain = mock(HttpFilterChain.class);
 
+        StringWriter sw = new StringWriter();
+        PrintWriter pw = new PrintWriter(sw);
+
         when(request.getHeader("X-Cluster-Token")).thenReturn(null);
         when(request.getQuery()).thenReturn("user=admin&token=query-token-456&debug=true");
-        when(cluster.authenticate("query-token-456")).thenReturn(true);
+        when(cluster.authenticate(null)).thenReturn(false);
+        when(response.getWriter()).thenReturn(pw);
 
         TokenAuthFilter filter = new TokenAuthFilter(cluster);
         filter.doFilter(request, response, chain);
 
-        verify(chain, times(1)).doFilter(request, response);
-        verify(response, never()).setStatus(401);
+        verify(chain, never()).doFilter(request, response);
+        verify(response, times(1)).setStatus(401);
+        assertTrue(sw.toString().contains("401 Unauthorized - Invalid or Missing API Token"));
     }
 
     @Test

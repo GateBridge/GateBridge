@@ -16,7 +16,7 @@ public class ClusterStatePersistence {
      * Sets the active persistence adapter (Inversion of Control).
      * Allows Enterprise modules to override file-based storage with distributed databases.
      */
-    public static void setPersistenceAdapter(ClusterPersistencePort adapter) {
+    public static synchronized void setPersistenceAdapter(ClusterPersistencePort adapter) {
         if (adapter != null) {
             activeAdapter = adapter;
         }

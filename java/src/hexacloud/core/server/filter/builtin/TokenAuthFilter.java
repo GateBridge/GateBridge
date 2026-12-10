@@ -36,25 +36,12 @@ public class TokenAuthFilter implements HttpFilter {
             }
         }
         if (cluster.getRouteRegistry() != null &&
-           (cluster.getRouteRegistry().isRoutePublic(routeName) ||
-            cluster.getRouteRegistry().isRoutePublic(path) ||
-            (("/".equals(path) || "".equals(routeName)) && cluster.getRouteRegistry().isRoutePublic("/")))) {
+            cluster.getRouteRegistry().isRoutePublic(routeName)) {
             chain.doFilter(request, response);
             return;
         }
 
         String token = request.getHeader("X-Cluster-Token");
-        if (token == null || token.isEmpty()) {
-            String query = request.getQuery();
-            if (query != null && query.contains("token=")) {
-                for (String param : query.split("&")) {
-                    if (param.startsWith("token=")) {
-                        token = param.substring(6);
-                        break;
-                    }
-                }
-            }
-        }
 
         if (!cluster.authenticate(token)) {
             response.setHeader("Connection", "close");

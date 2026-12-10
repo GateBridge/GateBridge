@@ -1,10 +1,10 @@
 package hexacloud.core.event;
 
 import java.lang.reflect.Method;
-import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import hexacloud.core.utils.common.DebugUtils;
 
 public class EventBusManager {
@@ -14,7 +14,7 @@ public class EventBusManager {
         return GLOBAL;
     }
 
-    private final Map<Class<? extends Event>, List<EventListener<?>>> channels = new HashMap<>();
+    private final Map<Class<? extends Event>, List<EventListener<?>>> channels = new ConcurrentHashMap<>();
     private final List<EventListener<Event>> interceptors = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     public void addInterceptor(EventListener<Event> interceptor) {
@@ -26,7 +26,7 @@ public class EventBusManager {
     }
 
     public <T extends Event> void sub(Class<T> eventType, EventListener<T> listener) {
-        channels.computeIfAbsent(eventType, k -> new ArrayList<>()).add(listener);
+        channels.computeIfAbsent(eventType, k -> new CopyOnWriteArrayList<>()).add(listener);
     } 
 
     @SuppressWarnings("unchecked")
