@@ -1,36 +1,36 @@
-# Guia de Deploy em Produção — GateBridge
+# Production Deployment Guide — GateBridge
 
-Este documento consolida os exemplos de deploy em produção do GateBridge.
-Cada seção refere-se a um arquivo de exemplo real neste repositório.
+This document consolidates production deployment examples for GateBridge.
+Each section refers to a real example file in this repository.
 
-## Visão geral
+## Overview
 
-| Meio | Arquivo | Descrição |
-|------|---------|-----------|
-| systemd (Linux) | `systemd/gatebridge.service` | Unit file para rodar o GatewayBridge como serviço Linux |
-| Kubernetes | `k8s/gatebridge-deployment.yaml` | Deployment, ConfigMap, probes, resource limits e HPA |
-| Kubernetes | `k8s/gatebridge-service.yaml` | Services ClusterIP (gateway e upstream) |
-| Docker | `docker/Dockerfile` | Imagem de produção baseada em `eclipse-temurin:21-jre-noble` |
-| Docker Compose | `docker/docker-compose.yml` | Gateway + upstream em produção |
+| Medium | File | Description |
+|--------|------|-------------|
+| systemd (Linux) | `systemd/gatebridge.service` | Unit file to run GateBridge as a Linux service |
+| Kubernetes | `k8s/gatebridge-deployment.yaml` | Deployment, ConfigMap, probes, resource limits, and HPA |
+| Kubernetes | `k8s/gatebridge-service.yaml` | ClusterIP Services (gateway and upstream) |
+| Docker | `docker/Dockerfile` | Production image based on `eclipse-temurin:21-jre-noble` |
+| Docker Compose | `docker/docker-compose.yml` | Gateway + upstream in production |
 
-A artefatato implantado é o JAR `gatebridge-core-1.4.9-release.jar` (conforme `pom.xml`, artifactId `gatebridge-core`, versão `1.4.9-release`).
+The deployed artifact is the JAR `gatebridge-core-1.4.9-release.jar` (per `pom.xml`, artifactId `gatebridge-core`, version `1.4.9-release`).
 
 ---
 
-## 1. systemd — serviço Linux
+## 1. systemd — Linux service
 
-Arquivo: `systemd/gatebridge.service`
+File: `systemd/gatebridge.service`
 
-Executa o GatewayBridge como serviço Linux não-root:
+Runs GateBridge as a non-root Linux service:
 
 - `ExecStart`: `java -jar gatebridge-core-1.4.9-release.jar`
-- Variáveis de ambiente: `GB_BASE_PORT`, `GB_ROLE`, `GB_UPSTREAMS`, `GB_ROUTE`, `GB_TARGET_PATH`, `JAVA_OPTS`
-- Limites de recursos: `CPUWeight`, `MemoryMax`, `LimitNOFILE`, `LimitNPROC`
-- Restart policy: `Restart=always` com `RestartSec=5`
-- Usuário/Grupo não-root: `gatebridge:gatebridge`
+- Environment variables: `GB_BASE_PORT`, `GB_ROLE`, `GB_UPSTREAMS`, `GB_ROUTE`, `GB_TARGET_PATH`, `JAVA_OPTS`
+- Resource limits: `CPUWeight`, `MemoryMax`, `LimitNOFILE`, `LimitNPROC`
+- Restart policy: `Restart=always` with `RestartSec=5`
+- Non-root User/Group: `gatebridge:gatebridge`
 - Hardening: `NoNewPrivileges`, `ProtectSystem=full`, `PrivateTmp`
 
-### Instalação
+### Installation
 
 ```bash
 sudo cp systemd/gatebridge.service /etc/systemd/system/gatebridge.service
@@ -42,7 +42,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now gatebridge
 ```
 
-### Portas
+### Ports
 
 - `4001` — gateway
 - `3001` — upstream
@@ -51,26 +51,26 @@ sudo systemctl enable --now gatebridge
 
 ## 2. Kubernetes — Deployment
 
-Arquivo: `k8s/gatebridge-deployment.yaml`
+File: `k8s/gatebridge-deployment.yaml`
 
-Contém três objetos:
+Contains three objects:
 
-1. **ConfigMap** `gatebridge-config` — configuração externa (`GB_BASE_PORT`, `GB_ROLE`, etc.)
-2. **Deployment** `gatebridge-gateway` — 2 réplicas, container porta `4001` (gateway) e `3001` (upstream)
-3. **HPA** `gatebridge-gateway-hpa` — autoscaling baseado em CPU (70%) e memória (80%), de 2 a 10 réplicas
+1. **ConfigMap** `gatebridge-config` — external configuration (`GB_BASE_PORT`, `GB_ROLE`, etc.)
+2. **Deployment** `gatebridge-gateway` — 2 replicas, container ports `4001` (gateway) and `3001` (upstream)
+3. **HPA** `gatebridge-gateway-hpa` — autoscaling based on CPU (70%) and memory (80%), from 2 to 10 replicas
 
 ### Probes
 
-- `livenessProbe`: HTTP GET `/health` na porta `4001`
-- `readinessProbe`: HTTP GET `/ready` na porta `4001`
-- `startupProbe`: HTTP GET `/ready` na porta `4001`
+- `livenessProbe`: HTTP GET `/health` on port `4001`
+- `readinessProbe`: HTTP GET `/ready` on port `4001`
+- `startupProbe`: HTTP GET `/ready` on port `4001`
 
 ### Resource limits
 
 - requests: `500m` CPU, `512Mi` memory
 - limits: `2` CPU, `2Gi` memory
 
-### Aplicar
+### Apply
 
 ```bash
 kubectl apply -f k8s/gatebridge-deployment.yaml
@@ -80,16 +80,16 @@ kubectl apply -f k8s/gatebridge-deployment.yaml
 
 ## 3. Kubernetes — Service
 
-Arquivo: `k8s/gatebridge-service.yaml`
+File: `k8s/gatebridge-service.yaml`
 
-Dois serviços `ClusterIP`:
+Two `ClusterIP` services:
 
-- `gatebridge-gateway` — porta `4001` (gateway) e `3001` (upstream)
-- `gatebridge-upstream` — porta `3001` (upstream)
+- `gatebridge-gateway` — port `4001` (gateway) and `3001` (upstream)
+- `gatebridge-upstream` — port `3001` (upstream)
 
-Para expor externamente, altere `type: ClusterIP` para `type: LoadBalancer` ou adicione um Ingress.
+To expose externally, change `type: ClusterIP` to `type: LoadBalancer` or add an Ingress.
 
-### Aplicar
+### Apply
 
 ```bash
 kubectl apply -f k8s/gatebridge-service.yaml
@@ -97,15 +97,15 @@ kubectl apply -f k8s/gatebridge-service.yaml
 
 ---
 
-## 4. Docker — imagem de produção
+## 4. Docker — production image
 
-Arquivo: `docker/Dockerfile`
+File: `docker/Dockerfile`
 
 - Base: `eclipse-temurin:21-jre-noble`
-- Copia `gatebridge-core-1.4.9-release.jar` construído pelo Maven
-- Usuário não-root `gatebridge`
-- Expõe portas `4001` e `3001`
-- Entrypoint executa `java -jar /app/gatebridge-core-1.4.9-release.jar`
+- Copies `gatebridge-core-1.4.9-release.jar` built by Maven
+- Non-root user `gatebridge`
+- Exposes ports `4001` and `3001`
+- Entrypoint runs `java -jar /app/gatebridge-core-1.4.9-release.jar`
 
 ### Build
 
@@ -123,22 +123,22 @@ docker run --rm -p 4001:4001 -p 3001:3001 \
 
 ---
 
-## 5. Docker Compose — produção
+## 5. Docker Compose — production
 
-Arquivo: `docker/docker-compose.yml`
+File: `docker/docker-compose.yml`
 
-Dois serviços (`upstream` e `gateway`) com healthcheck, `restart: unless-stopped`, limits de `nofile` e portas mapeadas:
+Two services (`upstream` and `gateway`) with healthcheck, `restart: unless-stopped`, `nofile` limits, and mapped ports:
 
 - `upstream:3001`
 - `gateway:4001`
 
-### Subir
+### Bring up
 
 ```bash
 docker compose -f docker/docker-compose.yml up -d
 ```
 
-### Derribar
+### Tear down
 
 ```bash
 docker compose -f docker/docker-compose.yml down
@@ -146,20 +146,20 @@ docker compose -f docker/docker-compose.yml down
 
 ---
 
-## Variáveis de ambiente principais
+## Main environment variables
 
-| Variável | Exemplo | Descrição |
-|----------|---------|-----------|
-| `GB_BASE_PORT` | `4001` | Porta base do gateway |
-| `GB_ROLE` | `gateway` / `upstream` | Papel da instância |
-| `GB_UPSTREAMS` | `upstream:3001` | Endereços das upstreams |
-| `GB_ROUTE` | `/proxy/**` | Rota de proxy |
-| `GB_TARGET_PATH` | `/hello` | Caminho alvo |
-| `JAVA_OPTS` | `-Xms512m -Xmx1g ...` | Opções da JVM |
+| Variable | Example | Description |
+|----------|---------|-------------|
+| `GB_BASE_PORT` | `4001` | Gateway base port |
+| `GB_ROLE` | `gateway` / `upstream` | Instance role |
+| `GB_UPSTREAMS` | `upstream:3001` | Upstream addresses |
+| `GB_ROUTE` | `/proxy/**` | Proxy route |
+| `GB_TARGET_PATH` | `/hello` | Target path |
+| `JAVA_OPTS` | `-Xms512m -Xmx1g ...` | JVM options |
 
 ---
 
-## Notas
+## Notes
 
-- Os exemplos de **bench** (`docker/Dockerfile.bench`, `docker-compose.bench.yml`, `docker/docker-compose.sut.yml`) são destinados a testes de carga e **não** devem ser usados em produção.
-- O JAR de release é gerado pelo Maven: `target/gatebridge-core-1.4.9-release.jar`.
+- The **bench** examples (`docker/Dockerfile.bench`, `docker-compose.bench.yml`, `docker/docker-compose.sut.yml`) are intended for load testing and **must not** be used in production.
+- The release JAR is generated by Maven: `target/gatebridge-core-1.4.9-release.jar`.

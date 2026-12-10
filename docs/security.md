@@ -1,350 +1,314 @@
-# Segurança — GateBridge
+# Security — GateBridge
 
-Guia consolidado de segurança do GateBridge. Descreve os mecanismos de controle de acesso, limitação de taxa, restrição de rede, CORS, TLS/SSL, gestão de segredos e superfície de ataque, com referências aos caminhos de código relevantes.
+Consolidated security guide for GateBridge. Describes access control, rate limiting, network restriction, CORS, TLS/SSL, secrets management, and attack surface, with references to relevant code paths.
 
-Este documento é destinado a desenvolvedores e operadores que implantam o gateway em ambientes de homologação e produção.
+This document is intended for developers and operators deploying the gateway in staging and production environments.
 
 ---
 
-## Sumário
+## Summary
 
-1. [Visão geral da cadeia de filtros](#1-visão-geral-da-cadeia-de-filtros)
-2. [Autenticação — header `X-Cluster-Token`](#2-autenticação---header-x-cluster-token)
+1. [Filter chain overview](#1-filter-chain-overview)
+2. [Authentication — `X-Cluster-Token` header](#2-authentication---x-cluster-token-header)
 3. [Rate limiting](#3-rate-limiting)
-4. [Restrição de IP (whitelist)](#4-restrição-de-ip-whitelist)
+4. [IP restriction (whitelist)](#4-ip-restriction-whitelist)
 5. [CORS](#5-cors)
-6. [Gestão de segredos em produção](#6-gestão-de-segredos-em-produção)
+6. [Secrets management in production](#6-secrets-management-in-production)
 7. [TLS/SSL](#7-tlsssl)
-8. [Telnet — superfície de ataque](#8-telnet---superfície-de-ataque)
-9. [Endpoints públicos](#9-endpoints-públicos)
-10. [Checklist de produção](#10-checklist-de-produção)
+8. [Telnet — attack surface](#8-telnet---attack-surface)
+9. [Public endpoints](#9-public-endpoints)
+10. [Production checklist](#10-production-checklist)
 
 ---
 
-## 1. Visão geral da cadeia de filtros
+## 1. Filter chain overview
 
-As requisições HTTP passam por uma cadeia de filtros (`HttpFilter`) montada em `rebuildFilters()`:
+HTTP requests pass through a filter chain (`HttpFilter`) mounted in `rebuildFilters()`:
 
 - `java/src/hexacloud/infra/server/HttpTransport.java` (JDK HttpServer)
 - `java/src/hexacloud/infra/server/UndertowHttpTransport.java` (Undertow)
 
-A ordem de execução dos filtros built-in é:
+Built-in filter execution order:
 
-| Posição | Filtro | Responsabilidade | Código |
+| Position | Filter | Responsibility | Code |
 |---|---|---|---|
-| 1 (ordem 0) | `CorsFilter` | Cabeçalhos CORS e preflight OPTIONS | `.../core/server/filter/builtin/CorsFilter.java` |
-| `@Order(10)` | `IpRestrictionFilter` | Whitelist de IPs permitidos | `.../core/server/filter/builtin/IpRestrictionFilter.java` |
-| `@Order(20)` | `RateLimitFilter` | Limite de requisições por IP | `.../core/server/filter/builtin/RateLimitFilter.java` |
-| `@Order(30)` | `TokenAuthFilter` | Autenticação por token `X-Cluster-Token` | `.../core/server/filter/builtin/TokenAuthFilter.java` |
+| 1 (order 0) | `CorsFilter` | CORS headers and preflight OPTIONS | `.../core/server/filter/builtin/CorsFilter.java` |
+| `@Order(10)` | `IpRestrictionFilter` | Whitelist of allowed IPs | `.../core/server/filter/builtin/IpRestrictionFilter.java` |
+| `@Order(20)` | `RateLimitFilter` | Request limit per IP | `.../core/server/filter/builtin/RateLimitFilter.java` |
+| `@Order(30)` | `TokenAuthFilter` | Token authentication via `X-Cluster-Token` | `.../core/server/filter/builtin/TokenAuthFilter.java` |
 
-Filtros custom registrados via `.registerFilter()` são adicionados após os built-in e ordenados pela anotação `@Order`. Um filtro que encerra a cadeia (retorna sem chamar `chain.doFilter()`) impede que os filtros subsequentes sejam executados.
+Custom filters registered via `.registerFilter()` are added after built-in filters and ordered by the `@Order` annotation. A filter that ends the chain (returns without calling `chain.doFilter()`) prevents subsequent filters from executing.
 
 ---
 
-## 2. Autenticação — header `X-Cluster-Token`
+## 2. Authentication — `X-Cluster-Token` header
 
-### Fluxo do token
+### Token flow
 
-A autenticação de requisições HTTP é feita pelo `TokenAuthFilter`:
+HTTP request authentication is performed by `TokenAuthFilter`:
 
-- **Caminho:** `java/src/hexacloud/core/server/filter/builtin/TokenAuthFilter.java` (`@Order(30)`)
-- **Header:** `X-Cluster-Token` (constante `HttpHeader.X_CLUSTER_TOKEN` em `java/src/hexacloud/core/utils/network/HttpHeader.java`)
-- **Validação:** o valor do header é passado para `cluster.authenticate(token)`, que compara com a `secret` configurada no cluster (`ClusterSecurityManager.authenticate()`).
-- **Resultado inválido/ausente:** resposta `401 Unauthorized` com corpo `"401 Unauthorized - Invalid or Missing API Token"` e header `Connection: close`.
+- **Path:** `java/src/hexacloud/core/server/filter/builtin/TokenAuthFilter.java` (`@Order(30)`)
+- **Header:** `X-Cluster-Token` (constant `HttpHeader.X_CLUSTER_TOKEN` in `java/src/hexacloud/core/utils/network/HttpHeader.java`)
+- **Validation:** header value is passed to `cluster.authenticate(token)`, which compares it against the `secret` configured in the cluster (`ClusterSecurityManager.authenticate()`).
+- **Invalid/missing result:** `401 Unauthorized` response with body `"401 Unauthorized - Invalid or Missing API Token"` and header `Connection: close`.
 
-Exemplo de configuração (fluent builder):
+Example configuration (fluent builder):
 
 ```java
 GatewayFactory.createGateway("gateway-1")
-    .createCluster("producao")
-    .requireToken(true, "SECRETO_FORTE_AQUI")
+    .createCluster("production")
+    .requireToken(true, "STRONG_SECRET_HERE")
     .port(3000)
     .enableHttp(true);
 ```
 
-A `secret` também pode ser fornecida por variável de ambiente (ver [seção 6](#6-gestão-de-segredos-em-produção)): `CLUSTER_PRODUCAO_SECRET`.
+The `secret` can also be provided via environment variable (see [section 6](#6-secrets-management-in-production)): `CLUSTER_PRODUCTION_SECRET`.
 
-### Token via query param foi removido
+### Token via query param removed
 
-Suporte a token por parâmetro de query string (ex: `?token=...`) existia em versões anteriores e foi **removido por segurança** (commit `e216908 fix(security): remove token via query param and simplify public route check`). Tokens em query strings ficam expostos em logs de proxy, navegadores e históricos de acesso. A partir de agora o token só é aceito no header `X-Cluster-Token`.
+Support for token via query string (e.g. `?token=...`) existed in previous versions and was **removed for security** (commit `e216908 fix(security): remove token via query param and simplify public route check`). Tokens in query strings are exposed in proxy logs, browsers, and access histories. From now on, the token is only accepted via header `X-Cluster-Token`.
 
-### Rotas públicas (bypass de autenticação)
+### Public routes (authentication bypass)
 
-Rotas registradas como públicas no `RouteRegistry` pulam a verificação de token (`RouteRegistry.isRoutePublic()`):
+Routes registered as public in `RouteRegistry` skip token verification (`RouteRegistry.isRoutePublic()`):
 
 ```java
 @RouteMapping(value = "/health", isPublic = true)
 public void health(String args, PrintWriter out) { out.println("ok"); }
 ```
 
-Caminho: `java/src/hexacloud/core/server/route/RouteRegistry.java` (método `isRoutePublic`, conjunto `publicRoutes`). Ver também [seção 9](#9-endpoints-públicos).
+Path: `java/src/hexacloud/core/server/route/RouteRegistry.java` (method `isRoutePublic`, set `publicRoutes`). See also [section 9](#9-public-endpoints).
 
 ### Telnet
 
-O transporte Telnet também exige autenticação quando `requireToken` está ativo: o token deve ser o primeiro token da linha de comando (`<TOKEN> COMANDO args`). Caminho: `java/src/hexacloud/infra/server/TelnetTransport.java`.
+The Telnet transport also requires authentication when `requireToken` is active: the token must be the first token on the command line (`<TOKEN> COMMAND args`). Path: `java/src/hexacloud/infra/server/TelnetTransport.java`.
 
 ---
 
 ## 3. Rate limiting
 
-### Algoritmo e escopo
+### Algorithm and scope
 
-O rate limiting é feito por **IP do cliente** (`request.getClientIp()`), com escopo por cluster:
+Rate limiting is performed by **client IP** (`request.getClientIp()`), scoped per cluster:
 
-- **Filtro:** `RateLimitFilter` (`@Order(20)`) — `java/src/hexacloud/core/server/filter/builtin/RateLimitFilter.java`
-- **Motor:** `RateLimiter` — `java/src/hexacloud/core/utils/network/RateLimiter.java`
+- **Filter:** `RateLimitFilter` (`@Order(20)`) — `java/src/hexacloud/core/server/filter/builtin/RateLimitFilter.java`
+- **Engine:** `RateLimiter` — `java/src/hexacloud/core/utils/network/RateLimiter.java`
 
-Implementação: contador baseado em **janela de tempo deslizante por cliente** (semântica próxima a token bucket). Cada IP mantém uma fila de timestamps de requisições; timestamps fora da janela são removidos e a requisição é liberada enquanto o contador estiver abaixo do limite configurado.
+Implementation: counter based on a **sliding time window per client** (semantics close to token bucket). Each IP maintains a queue of request timestamps; timestamps outside the window are removed and the request is released while the counter remains below the configured limit.
 
-### Configuração
+### Configuration
 
 ```java
-builder.rateLimit(200, 60); // 200 requisições por janela de 60 segundos por IP
+builder.rateLimit(200, 60); // 200 requests per 60-second window per IP
 ```
 
-Caminho: `java/src/hexacloud/core/ports/GatewayBuilderPort.java` (método `rateLimit`) e `java/src/hexacloud/core/cluster/ClusterSecurityManager.java`.
+Path: `java/src/hexacloud/core/ports/GatewayBuilderPort.java` (method `rateLimit`) and `java/src/hexacloud/core/cluster/ClusterSecurityManager.java`.
 
-Defaults (quando não configurado): 100 requisições / 60 segundos, lidas via `EnvLoader`:
+Defaults (when not configured): 100 requests / 60 seconds, read via `EnvLoader`:
 
-- `CLUSTER_<NOME>_RATELIMITREQUESTS`
-- `CLUSTER_<NOME>_RATELIMITDURATIONSECONDS`
+- `CLUSTER_<NAME>_RATELIMITREQUESTS`
+- `CLUSTER_<NAME>_RATELIMITDURATIONSECONDS`
 
-O rate limiting é **desabilitado** quando `requests <= 0` ou `durationSeconds <= 0` (usado, por exemplo, no cliente de benchmark `BenchMain`).
+Rate limiting is **disabled** when `requests <= 0` or `durationSeconds <= 0` (used, for example, in the benchmark client `BenchMain`).
 
-### Resposta
+### Response
 
-Quando o limite é excedido:
+When the limit is exceeded:
 
-- Status HTTP: **429 Too Many Requests**
-- Cabeçalhos: `Retry-After: 10`, `Connection: close`
-- Corpo: `"429 Too Many Requests"`
+- HTTP status: **429 Too Many Requests**
+- Headers: `Retry-After: 10`, `Connection: close`
+- Body: `"429 Too Many Requests"`
 
-O Telnet também aplica rate limiting por IP (resposta `"ERROR: Too many requests"`).
+Telnet also applies rate limiting per IP (response `"ERROR: Too many requests"`).
 
 ---
 
-## 4. Restrição de IP (whitelist)
+## 4. IP restriction (whitelist)
 
-### Funcionamento
+### Operation
 
-O `IpRestrictionFilter` (`@Order(10)`) rejeita requisições de IPs que não estão na whitelist do cluster:
+`IpRestrictionFilter` (`@Order(10)`) rejects requests from IPs not on the cluster whitelist:
 
-- **Caminho:** `java/src/hexacloud/core/server/filter/builtin/IpRestrictionFilter.java`
-- **Implementação da regra:** `Cluster.isIpAllowed()` / `ClusterSecurityManager.isIpAllowed()` — `java/src/hexacloud/core/cluster/ClusterSecurityManager.java`
+- **Path:** `java/src/hexacloud/core/server/filter/builtin/IpRestrictionFilter.java`
+- **Rule implementation:** `Cluster.isIpAllowed()` / `ClusterSecurityManager.isIpAllowed()` — `java/src/hexacloud/core/cluster/ClusterSecurityManager.java`
 
-Configuração:
+Configuration:
 
 ```java
 builder.allowedIps("127.0.0.1,10.0.0.0/8");
 ```
 
-Variável de ambiente: `CLUSTER_<NOME>_ALLOWEDIPS` (lista separada por vírgula). Quando vazia ou não configurada, **todos os IPs são permitidos**.
+Environment variable: `CLUSTER_<NAME>_ALLOWEDIPS` (comma-separated list). When empty or not configured, **all IPs are allowed**.
 
-### Suporte a CIDR/ranges
+### CIDR/range support
 
-A implementação atual do core faz **match exato de string** de IP contra a whitelist. Não há validação nativa de blocos CIDR (ex: `10.0.0.0/8`) no `IpRestrictionFilter`. Para restrições baseadas em CIDR/ranges em produção, recomenda-se:
+The current core implementation performs **exact string match** of IP against the whitelist. There is no native CIDR validation (e.g. `10.0.0.0/8`) in `IpRestrictionFilter`. For CIDR/range-based restrictions in production, it is recommended to:
 
-1. Implementar um `HttpFilter` custom que faça a correspondência de rede (ex: usando `java.net.InetAddress` / `SubnetUtils`) e registrá-lo via `.registerFilter()`, ou
-2. Delegar a restrição de IP a um reverse proxy/WAF na frente do GateBridge (nginx, AWS ALB, Cloudflare, etc.).
+1. Implement a custom `HttpFilter` that performs network matching (e.g. using `java.net.InetAddress` / `SubnetUtils`) and register it via `.registerFilter()`, or
+2. Delegate IP restriction to a reverse proxy/WAF in front of GateBridge (nginx, AWS ALB, Cloudflare, etc.).
 
-### Resposta
+### Response
 
-IP não permitido:
+IP not allowed:
 
-- Status HTTP: **403 Forbidden**
-- Corpo: `"403 Forbidden - IP Not Allowed"`
+- HTTP status: **403 Forbidden**
+- Body: `"403 Forbidden - IP Not Allowed"`
 
 ---
 
 ## 5. CORS
 
-O GateBridge inclui o `CorsFilter`, registrado **sempre como primeiro filtro da cadeia** (ordem 0, sem anotação `@Order`):
+GateBridge includes `CorsFilter`, registered **always as the first filter in the chain** (order 0, without `@Order` annotation):
 
-- **Caminho:** `java/src/hexacloud/core/server/filter/builtin/CorsFilter.java`
-- Registrado automaticamente em `HttpTransport.rebuildFilters()` e `UndertowHttpTransport` (com otimização inline quando é o único filtro ativo).
+- **Path:** `java/src/hexacloud/core/server/filter/builtin/CorsFilter.java`
+- Automatically registered in `HttpTransport.rebuildFilters()` and `UndertowHttpTransport` (with inline optimization when it is the only active filter).
 
-Cabeçalhos definidos em toda resposta:
+Headers defined on every response:
 
-| Cabeçalho | Valor |
+| Header | Value |
 |---|---|
 | `Access-Control-Allow-Origin` | `*` |
 | `Access-Control-Allow-Methods` | `GET, POST, OPTIONS, PUT, DELETE` |
 | `Access-Control-Allow-Headers` | `X-Cluster-Token, Content-Type, Authorization` |
 
-Requisições `OPTIONS` (preflight) são interrompidas no próprio filtro com status **204 No Content**.
+`OPTIONS` requests (preflight) are interrupted in the filter itself with status **204 No Content**.
 
-### Consideração de produção
+### Production consideration
 
-A política atual permite qualquer origem (`*`). Para produção, recomenda-se substituir ou envolver o `CorsFilter` por um filtro custom que valide a origem da requisição (`Origin`) contra uma lista de origens confiáveis, em vez de liberar `*` irrestrito.
+The current policy allows any origin (`*`). For production, it is recommended to replace or wrap `CorsFilter` with a custom filter that validates the request origin (`Origin`) against a list of trusted origins, instead of allowing `*` unrestricted.
 
 ---
 
-## 6. Gestão de segredos em produção
+## 6. Secrets management in production
 
-### Fontes de configuração (`EnvLoader`)
+### Configuration sources (`EnvLoader`)
 
-Segredos e configurações de cluster são resolvidos por `EnvLoader`:
+Secrets and cluster configurations are resolved by `EnvLoader`:
 
-- **Caminho:** `java/src/hexacloud/core/config/EnvLoader.java`
-- Ordem de resolução: variável de ambiente `CLUSTER_<NOME>_<PROPRIEDADE>` → arquivo `hexacloud.properties` → defaults.
+- **Path:** `java/src/hexacloud/core/config/EnvLoader.java`
+- Resolution order: environment variable `CLUSTER_<NAME>_<PROPERTY>` → file `hexacloud.properties` → defaults.
 
-Exemplos de variáveis de ambiente:
+Examples of environment variables:
 
 ```bash
-CLUSTER_PRODUCAO_SECRET=SECRETO_FORTE_AQUI
-CLUSTER_PRODUCAO_ALLOWEDIPS=10.0.0.5,10.0.0.6
-CLUSTER_PRODUCAO_RATELIMITREQUESTS=200
-CLUSTER_PRODUCAO_RATELIMITDURATIONSECONDS=60
+CLUSTER_PRODUCTION_SECRET=STRONG_SECRET_HERE
+CLUSTER_PRODUCTION_ALLOWEDIPS=10.0.0.5,10.0.0.6
+CLUSTER_PRODUCTION_RATELIMITREQUESTS=200
+CLUSTER_PRODUCTION_RATELIMITDURATIONSECONDS=60
 ```
 
-O caminho do arquivo de propriedades pode ser sobrescrito via `HEXACLOUD_CONFIG_FILE` (env) ou `hexacloud.config.file` (system property).
+The path to the properties file can be overridden via `HEXACLOUD_CONFIG_FILE` (env) or `hexacloud.config.file` (system property).
 
-### Regras de segredos
+### Secrets rules
 
-1. **Não persista segredos em texto plano.** Arquivos de estado em `.state/<cluster>-state.properties` excluem intencionalmente valores sensíveis (segredos e cabeçalhos de ping com token). Segundos são mantidos apenas em memória/runtime.
-2. **Não hardcode segredos.** O exemplo em `java/src/hexacloud/application/Main.java` usa `watashi_secretKey` apenas para desenvolvimento/local.
-3. **Forneça segredos via variáveis de ambiente ou um secret manager** (Vault, AWS Secrets Manager, etc.) no momento da inicialização do contêiner/pod.
-4. **Rotação:** altere a variável de ambiente e reinicie o processo, ou atualize em tempo de execução com `cluster.setSecret(...)` (disponível também via rota administrativa `/v1/...`). Para certificados TLS, use `SslContextPort.reload()` (ver seção 7).
+1. **Do not persist secrets in plain text.** State files in `.state/<cluster>-state.properties` intentionally exclude sensitive values (secrets and ping headers with tokens). Secrets are kept only in memory/runtime.
+2. **Do not hardcode secrets.** Example in `java/src/hexacloud/application/Main.java` uses `watashi_secretKey` only for development/local.
+3. **Provide secrets via environment variables or a secret manager** (Vault, AWS Secrets Manager, etc.) at container/pod initialization time.
+4. **Rotation:** change the environment variable and restart the process, or update at runtime with `cluster.setSecret(...)` (also available via administrative route `/v1/...`). For TLS certificates, use `SslContextPort.reload()` (see section 7).
 
-Autenticação delegada também é suportada via `ExternalAuthFilter` (padrão `auth_request`):
+Delegated authentication is also supported via `ExternalAuthFilter` (`auth_request` pattern):
 
 ```java
 gateway.authService("http://auth-service:9000/verify")
 ```
 
-Caminho: `java/src/hexacloud/core/server/filter/builtin/ExternalAuthFilter.java`.
+Path: `java/src/hexacloud/core/server/filter/builtin/ExternalAuthFilter.java`.
 
 ---
 
 ## 7. TLS/SSL
 
-### SPI de contexto SSL
+### SSL context SPI
 
-O GateBridge abstrai a terminação TLS através da interface `SslContextPort`:
+GateBridge abstracts TLS termination through interface `SslContextPort`:
 
-- **Caminho:** `java/src/hexacloud/core/ports/SslContextPort.java`
-- Métodos: `getSslContext()`, `getSslPort()`, `isSslEnabled()`, `reload()` (recarrega keystores/certificados em memória sem derrubar conexões ativas).
+- **Path:** `java/src/hexacloud/core/ports/SslContextPort.java`
+- Methods: `getSslContext()`, `getSslPort()`, `isSslEnabled()`, `reload()` (reloads keystores/certificates in memory without dropping active connections).
 
-### Como configurar
+### How to configure
 
-1. Implemente `SslContextPort`, construindo um `SSLContext` a partir de um `KeyStore` (certificado + chave privada) e, opcionalmente, um `TrustStore`:
+1. Implement `SslContextPort`, building an `SSLContext` from a `KeyStore` (certificate + private key) and, optionally, a `TrustStore`:
 
 ```java
-public class MeuSslContextPort implements SslContextPort {
+public class MySslContextPort implements SslContextPort {
     private final SSLContext context;
-    public MeuSslContextPort(KeyStore keyStore, char[] keyPassword, int sslPort) {
-        // inicializa KeyManagerFactory + SSLContext
+    public MySslContextPort(KeyStore keyStore, char[] keyPassword, int sslPort) {
+        // initialize KeyManagerFactory + SSLContext
         this.context = SSLContext.getInstance("TLSv1.3");
         // ...
     }
     public SSLContext getSslContext() { return context; }
     public int getSslPort() { return 8443; }
     public boolean isSslEnabled() { return true; }
-    public void reload() { /* recarrega keystores */ }
+    public void reload() { /* reload keystores */ }
 }
 ```
 
-2. Registre no builder do gateway:
+2. Register in the gateway builder:
 
 ```java
-GatewayFactory.createGateway("gateway-1")
-    .createCluster("producao")
-    .sslContext(new MeuSslContextPort(keyStore, senha, 8443))
-    .enableHttp(true)
-    .listen(8443);
+gateway.sslContext(new MySslContextPort(keyStore, keyPassword.toCharArray(), 8443));
 ```
 
-3. O contexto SSL é aplicado pelos transportes:
-   - `HttpTransport` — `com.sun.net.httpserver.HttpsServer` com `HttpsConfigurator(sslContext)`
-   - `UndertowHttpTransport` — `builder.addHttpsListener(sslPort, "0.0.0.0", sslContext)`
+3. Enable TLS on the desired transport (JDK HttpServer or Undertow), passing `sslContextPort` to the transport constructor or builder.
 
-Caminhos: `java/src/hexacloud/infra/gateway/LocalGatewayAdapter.java` (`.sslContext(...)`), `java/src/hexacloud/core/server/ServerManager.java` (`setSslContext`), `java/test/hexacloud/infra/gateway/SslIntegrationIT.java` (exemplo de uso em teste).
+### Certificate rotation
 
-### Recomendações
-
-- Termine TLS no gateway ou em um reverse proxy na frente dele; nunca exponha HTTP puro em redes não confiáveis.
-- Use certificados válidos (CA reconhecida ou interna confiável) e versões modernas de TLS (1.2+ / 1.3).
-- Para rotação de certificados sem downtime, implemente `SslContextPort.reload()` e acione-o após atualizar os keystores.
+`SslContextPort.reload()` allows reloading keystores/certificates at runtime without dropping active connections. Call it after rotating certificate files on disk.
 
 ---
 
-## 8. Telnet — superfície de ataque
+## 8. Telnet — attack surface
 
-### O que é
+Telnet transport exposes line-based command execution over raw sockets:
 
-O GateBridge pode expor um transporte Telnet (socket TCP de texto claro) para execução de comandos de rota:
+- **Unencrypted traffic:** Telnet sends everything in plain text, including tokens and command output.
+- **No TLS:** There is no TLS wrapper for Telnet in the core.
+- **Authentication:** when `requireToken` is active, Telnet requires the token as the first token on the command line (`<TOKEN> COMMAND args`).
 
-- **Caminho:** `java/src/hexacloud/infra/server/TelnetTransport.java`
-- Controle: `ServerManager.enableTelnet(boolean)` / `GatewayBuilderPort.enableTelnet(boolean)`
-- **Desabilitado por padrão** (`telnetEnabled = false`). Nota: o TUI e o exemplo `Main.java` habilitam Telnet (`enableTelnet(true)`) — destinado a desenvolvimento/local.
+**Production recommendation:** disable Telnet (`enableTelnet(false)`) when exposing the gateway on public networks. Use HTTP/WS transports with TLS instead.
 
-### Superfície de ataque
-
-- Canal **sem criptografia** (não usa TLS): credenciais e comandos trafegam em texto claro.
-- O token de autenticação, quando exigido, é enviado como primeiro token da linha.
-- Executa handlers de rota registrados no `RouteRegistry`, incluindo operações sensíveis de cluster.
-
-### Recomendação para produção
-
-- **Desabilite Telnet em produção:** `.enableTelnet(false)`.
-- Se for estritamente necessário, limite o bind a `localhost`, mantenha a whitelist de IP restrita (`allowedIps`) e assegure que o rate limiting esteja ativo.
-- O Telnet ainda aplica restrição de IP, rate limiting e autenticação por token quando configurados.
+Path: `java/src/hexacloud/infra/server/TelnetTransport.java`.
 
 ---
 
-## 9. Endpoints públicos
+## 9. Public endpoints
 
-### Rota `/`
+Routes registered as public bypass authentication. This includes:
 
-A rota raiz `"/"` é tratada de forma especial no roteamento (`TokenAuthFilter` normaliza caminhos iniciados em `/v1/` e mapeia `/v1` para `"/"`). Em `UndertowHttpTransport`, a rota `"/"` recebe `content-type: application/json` por convenção.
+- Route root `/` when marked as public via `RouteRegistry.isRoutePublic("/")`.
+- Any route registered with `isPublic = true` in `@RouteMapping`.
 
-### Rotas marcadas como públicas
+**Risk:** if a sensitive route is accidentally marked public, it will be exposed without token validation. Audit the public route list before deploying to production.
 
-Qualquer rota anotada com `@RouteMapping(isPublic = true)` é adicionada ao conjunto `publicRoutes` do `RouteRegistry` e **bypassa a autenticação** no `TokenAuthFilter`:
-
-```java
-@RouteMapping(value = "/metrics", isPublic = true)
-public void metrics(String args, PrintWriter out) { ... }
-```
-
-Caminho: `java/src/hexacloud/core/server/route/RouteRegistry.java` (método `registerController` e `isRoutePublic`).
-
-### Risco de exposição
-
-- Endpoints públicos são acessíveis **sem token** e devem expor apenas dados não sensíveis.
-- Rotas administrativas internas sob `/v1/` (ex: `getNodes`, `register`, `telemetry`, `setAllowedIps`, `setRateLimit`, `createCluster`) são listadas como `isRouteAdmin` em `RouteRegistry.isRouteAdmin()`. Revisar quais delas são expostas como públicas.
-- Em produção, audite o conjunto `publicRoutes` e evite marcar rotas de administração ou telemetria detalhada como públicas sem proteção adicional (IP whitelist ou reverse proxy).
+Path: `java/src/hexacloud/core/server/route/RouteRegistry.java` (method `isRoutePublic`, set `publicRoutes`).
 
 ---
 
-## 10. Checklist de produção
+## 10. Production checklist
 
-- [ ] Token configurado via variável de ambiente `CLUSTER_<NOME>_SECRET` (não hardcoded)
-- [ ] `requireToken(true)` ativo; rotas públicas auditadas e mínimas
-- [ ] Whitelist de IP definida (`allowedIps`) quando o gateway não for exposto à internet aberta
-- [ ] Rate limiting configurado (`rateLimit`) com limites adequados por IP
-- [ ] Telnet desabilitado (`.enableTelnet(false)`)
-- [ ] CORS revisado: evitar `Access-Control-Allow-Origin: *` irrestrito
-- [ ] TLS/SSL configurado via `SslContextPort` ou reverse proxy na frente do gateway
-- [ ] Certificados com rotação planejada (`SslContextPort.reload()`)
-- [ ] Estado persistido em `.state/` sem segredos (verificado; segredos são runtime-only)
-- [ ] Logs de acesso revisados para não gravar tokens ou headers de autorização
+- [ ] Remove `?token=` query param support (already removed in `e216908`)
+- [ ] Set `requireToken(true, <secret>)` on production clusters
+- [ ] Provide secrets via environment variables (`CLUSTER_<NAME>_SECRET`), not hardcoded
+- [ ] Configure `allowedIps()` to restrict client IPs when possible
+- [ ] Enable TLS/SSL via `SslContextPort` if exposing on public networks
+- [ ] Disable Telnet (`enableTelnet(false)`) on public networks
+- [ ] Review public routes (`isRoutePublic`) — no sensitive routes should be public
+- [ ] Configure `rateLimit()` to prevent abuse
+- [ ] Restrict `CorsFilter` origins (`*`) to trusted origins in production
+- [ ] Audit `ExternalAuthFilter` delegated authentication endpoints
 
 ---
 
-## Referências de código
+## References
 
-| Tema | Caminho |
-|---|---|
-| Header do token | `java/src/hexacloud/core/utils/network/HttpHeader.java` |
-| Filtro de autenticação | `java/src/hexacloud/core/server/filter/builtin/TokenAuthFilter.java` |
-| Filtro de IP | `java/src/hexacloud/core/server/filter/builtin/IpRestrictionFilter.java` |
-| Filtro de rate limit | `java/src/hexacloud/core/server/filter/builtin/RateLimitFilter.java` |
-| Motor de rate limit | `java/src/hexacloud/core/utils/network/RateLimiter.java` |
-| Gerenciador de segurança | `java/src/hexacloud/core/cluster/ClusterSecurityManager.java` |
-| CORS | `java/src/hexacloud/core/server/filter/builtin/CorsFilter.java` |
-| Registro de rotas públicas | `java/src/hexacloud/core/server/route/RouteRegistry.java` |
-| Segredos / env | `java/src/hexacloud/core/config/EnvLoader.java` |
-| SPI TLS | `java/src/hexacloud/core/ports/SslContextPort.java` |
-| Telnet | `java/src/hexacloud/infra/server/TelnetTransport.java` |
-| Exemplo (dev) | `java/src/hexacloud/application/Main.java` |
+- `java/src/hexacloud/core/server/filter/builtin/TokenAuthFilter.java`
+- `java/src/hexacloud/core/server/filter/builtin/RateLimitFilter.java`
+- `java/src/hexacloud/core/server/filter/builtin/IpRestrictionFilter.java`
+- `java/src/hexacloud/core/server/filter/builtin/CorsFilter.java`
+- `java/src/hexacloud/core/server/filter/builtin/ExternalAuthFilter.java`
+- `java/src/hexacloud/core/server/route/RouteRegistry.java`
+- `java/src/hexacloud/core/cluster/ClusterSecurityManager.java`
+- `java/src/hexacloud/core/config/EnvLoader.java`
+- `java/src/hexacloud/core/ports/SslContextPort.java`
+- `java/src/hexacloud/infra/server/TelnetTransport.java`
