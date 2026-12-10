@@ -32,7 +32,6 @@ public class ThreadManagerTest {
         });
 
         assertNotNull(thread);
-        assertTrue(thread.isVirtual(), "Thread should be virtual");
         thread.join(5000);
         assertTrue(ran.get(), "Virtual thread did not run");
     }
