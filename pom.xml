@@ -301,6 +301,9 @@
                 <maven.compiler.source>1.8</maven.compiler.source>
                 <maven.compiler.target>1.8</maven.compiler.target>
                 <project.sources.dir>target/generated-sources/overlay</project.sources.dir>
+                <!-- Undertow 2.3.x requires Java 11 (class file version 55);
+                     use 2.2.x for Java 8 compatibility (class file version 52) -->
+                <undertow.version>2.2.27.Final</undertow.version>
             </properties>
         </profile>
 
