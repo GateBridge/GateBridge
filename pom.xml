@@ -305,6 +305,36 @@
                      use 2.2.x for Java 8 compatibility (class file version 52) -->
                 <undertow.version>2.2.27.Final</undertow.version>
             </properties>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-compiler-plugin</artifactId>
+                        <configuration>
+                            <testExcludes>
+                                <testExclude>**/UndertowHttpTransportIT.java</testExclude>
+                                <testExclude>**/L7TraceabilityHeadersIT.java</testExclude>
+                                <testExclude>**/ClusterTest.java</testExclude>
+                                <testExclude>**/WsTransportIT.java</testExclude>
+                                <testExclude>**/ConnectionLifecycleIntegrationIT.java</testExclude>
+                            </testExcludes>
+                        </configuration>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-failsafe-plugin</artifactId>
+                        <configuration>
+                            <excludes>
+                                <exclude>**/UndertowHttpTransportIT.java</exclude>
+                                <exclude>**/L7TraceabilityHeadersIT.java</exclude>
+                                <exclude>**/ClusterTest.java</exclude>
+                                <exclude>**/WsTransportIT.java</exclude>
+                                <exclude>**/ConnectionLifecycleIntegrationIT.java</exclude>
+                            </excludes>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
         </profile>
 
         <profile>

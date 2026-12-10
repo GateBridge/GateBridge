@@ -1,6 +1,7 @@
 package hexacloud.core.server;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ScheduledExecutorService;
@@ -72,11 +73,11 @@ public class ServerManager implements ServerOperations {
      * Convenience constructor for single-cluster usage (backward compatible).
      */
     public ServerManager(Cluster cluster, ClusterEventBusManager eventManager) {
-        this(cluster != null ? List.of(cluster) : List.of(), eventManager);
+        this(cluster != null ? Collections.singletonList(cluster) : Collections.<Cluster>emptyList(), eventManager);
     }
 
     public ServerManager(int port, Cluster cluster, ClusterEventBusManager eventManager) {
-        this(cluster != null ? List.of(cluster) : List.of(), eventManager);
+        this(cluster != null ? Collections.singletonList(cluster) : Collections.<Cluster>emptyList(), eventManager);
         this.port = port;
     }
 

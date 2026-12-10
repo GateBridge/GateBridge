@@ -1,6 +1,7 @@
 package hexacloud.infra.benchmark;
 
 import hexacloud.core.utils.concurrent.ThreadManager;
+import hexacloud.core.utils.common.StrUtils;
 import hexacloud.infra.benchmark.protocol.HttpBenchmarkClient;
 import hexacloud.infra.benchmark.protocol.TcpBenchmarkClient;
 import hexacloud.infra.benchmark.protocol.TelnetBenchmarkClient;
@@ -12,6 +13,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 
 public class BenchmarkRunner {
 
@@ -46,7 +48,7 @@ public class BenchmarkRunner {
         }
 
         public String getTarget() {
-            if (target != null && !target.isBlank()) {
+            if (target != null && !StrUtils.isBlank(target)) {
                 return target;
             }
             return getDefaultTargetForProtocol(protocol);
@@ -642,24 +644,24 @@ public class BenchmarkRunner {
             return new StepResult(stepIndex, concurrency, 0, 0, 0, 0, 0, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, true, "FAILED", new SystemMetricsCollector.MetricsDelta(0, 0, 0, 0, 0));
         }
 
-        List<Long> totals = runs.stream().map(r -> r.totalReqs).toList();
-        List<Long> goodputs = runs.stream().map(r -> r.goodputReqs).toList();
-        List<Long> cap503s = runs.stream().map(r -> r.cap503Reqs).toList();
-        List<Long> otherErrs = runs.stream().map(r -> r.otherErrReqs).toList();
-        List<Long> errs = runs.stream().map(r -> r.errReqs).toList();
-        List<Double> throughputRpsList = runs.stream().map(r -> r.throughputRps).toList();
-        List<Double> goodputRpsList = runs.stream().map(r -> r.goodputRps).toList();
-        List<Long> p50s = runs.stream().map(r -> r.p50).toList();
-        List<Long> p90s = runs.stream().map(r -> r.p90).toList();
-        List<Long> p95s = runs.stream().map(r -> r.p95).toList();
-        List<Long> p99s = runs.stream().map(r -> r.p99).toList();
-        List<Long> p999s = runs.stream().map(r -> r.p999).toList();
-        List<Double> errorPcts = runs.stream().map(r -> r.errorPct).toList();
-        List<Double> cpus = runs.stream().map(r -> r.systemMetrics.getCpuPercent()).toList();
-        List<Long> heaps = runs.stream().map(r -> r.systemMetrics.getHeapUsedMb()).toList();
-        List<Long> gcCounts = runs.stream().map(r -> r.systemMetrics.getGcCountDelta()).toList();
-        List<Long> gcTimes = runs.stream().map(r -> r.systemMetrics.getGcTimeMsDelta()).toList();
-        List<Integer> activeThreads = runs.stream().map(r -> r.systemMetrics.getActiveThreads()).toList();
+        List<Long> totals = runs.stream().map(r -> r.totalReqs).collect(Collectors.toList());
+        List<Long> goodputs = runs.stream().map(r -> r.goodputReqs).collect(Collectors.toList());
+        List<Long> cap503s = runs.stream().map(r -> r.cap503Reqs).collect(Collectors.toList());
+        List<Long> otherErrs = runs.stream().map(r -> r.otherErrReqs).collect(Collectors.toList());
+        List<Long> errs = runs.stream().map(r -> r.errReqs).collect(Collectors.toList());
+        List<Double> throughputRpsList = runs.stream().map(r -> r.throughputRps).collect(Collectors.toList());
+        List<Double> goodputRpsList = runs.stream().map(r -> r.goodputRps).collect(Collectors.toList());
+        List<Long> p50s = runs.stream().map(r -> r.p50).collect(Collectors.toList());
+        List<Long> p90s = runs.stream().map(r -> r.p90).collect(Collectors.toList());
+        List<Long> p95s = runs.stream().map(r -> r.p95).collect(Collectors.toList());
+        List<Long> p99s = runs.stream().map(r -> r.p99).collect(Collectors.toList());
+        List<Long> p999s = runs.stream().map(r -> r.p999).collect(Collectors.toList());
+        List<Double> errorPcts = runs.stream().map(r -> r.errorPct).collect(Collectors.toList());
+        List<Double> cpus = runs.stream().map(r -> r.systemMetrics.getCpuPercent()).collect(Collectors.toList());
+        List<Long> heaps = runs.stream().map(r -> r.systemMetrics.getHeapUsedMb()).collect(Collectors.toList());
+        List<Long> gcCounts = runs.stream().map(r -> r.systemMetrics.getGcCountDelta()).collect(Collectors.toList());
+        List<Long> gcTimes = runs.stream().map(r -> r.systemMetrics.getGcTimeMsDelta()).collect(Collectors.toList());
+        List<Integer> activeThreads = runs.stream().map(r -> r.systemMetrics.getActiveThreads()).collect(Collectors.toList());
 
         long medTotal = calculateMedianLong(totals);
         long medGoodput = calculateMedianLong(goodputs);
@@ -678,7 +680,7 @@ public class BenchmarkRunner {
         long medHeap = calculateMedianLong(heaps);
         long medGcCount = calculateMedianLong(gcCounts);
         long medGcTime = calculateMedianLong(gcTimes);
-        int medThreads = (int) calculateMedianLong(activeThreads.stream().map(Long::valueOf).toList());
+        int medThreads = (int) calculateMedianLong(activeThreads.stream().map(Long::valueOf).collect(Collectors.toList()));
 
         SystemMetricsCollector.MetricsDelta medSystemMetrics = new SystemMetricsCollector.MetricsDelta(
                 medCpu, medHeap, medGcCount, medGcTime, medThreads

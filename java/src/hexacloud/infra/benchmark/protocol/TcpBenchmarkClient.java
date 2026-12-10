@@ -1,6 +1,7 @@
 package hexacloud.infra.benchmark.protocol;
 
 import hexacloud.infra.benchmark.MetricsCollector;
+import hexacloud.core.utils.common.StrUtils;
 
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -133,7 +134,7 @@ public class TcpBenchmarkClient {
     }
 
     private static String parseHost(String target) {
-        if (target == null || target.isBlank()) return "127.0.0.1";
+        if (target == null || StrUtils.isBlank(target)) return "127.0.0.1";
         if (target.contains("://")) {
             try {
                 return URI.create(target).getHost();
@@ -146,7 +147,7 @@ public class TcpBenchmarkClient {
     }
 
     private static int parsePort(String target) {
-        if (target == null || target.isBlank()) return 8080;
+        if (target == null || StrUtils.isBlank(target)) return 8080;
         if (target.contains("://")) {
             try {
                 URI uri = URI.create(target);

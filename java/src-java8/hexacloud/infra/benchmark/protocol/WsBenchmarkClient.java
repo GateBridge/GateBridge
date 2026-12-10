@@ -49,7 +49,7 @@ public class WsBenchmarkClient {
     }
 
     public static String normalizeWsUrl(String targetUrl) {
-        if (targetUrl == null || targetUrl.isBlank()) return "ws://127.0.0.1:8080";
+        if (targetUrl == null || targetUrl.trim().isEmpty()) return "ws://127.0.0.1:8080";
         if (targetUrl.startsWith("http://")) {
             return "ws://" + targetUrl.substring(7);
         } else if (targetUrl.startsWith("https://")) {
