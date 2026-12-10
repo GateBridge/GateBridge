@@ -1,6 +1,7 @@
 package hexacloud.infra.benchmark;
 
 import org.junit.jupiter.api.Test;
+import hexacloud.core.utils.common.JdkCompat;
 
 import java.util.List;
 
@@ -102,7 +103,7 @@ public class BenchmarkRunnerTest {
         BenchmarkRunner.RunMetrics run3 = new BenchmarkRunner.RunMetrics(
                 1100, 1050, 20, 30, 50, 110.0, 105.0, 11, 21, 26, 32, 42, 4.54, delta);
 
-        BenchmarkRunner.StepResult step = BenchmarkRunner.aggregateMedianStepResult(1, 100, List.of(run1, run2, run3));
+        BenchmarkRunner.StepResult step = BenchmarkRunner.aggregateMedianStepResult(1, 100, JdkCompat.immutableList(run1, run2, run3));
 
         assertEquals(1100, step.getTotalRequests());
         assertEquals(1050, step.getGoodputRequests());

@@ -1,6 +1,7 @@
 package hexacloud.infra.benchmark;
 
 import hexacloud.infra.benchmark.BenchmarkRunner.StepResult;
+import hexacloud.core.utils.common.JdkCompat;
 import org.junit.jupiter.api.Test;
 
 import java.util.Collections;
@@ -25,7 +26,7 @@ public class BenchmarkChartGeneratorTest {
 
     @Test
     public void testGoodputChartGeneration() {
-        List<StepResult> steps = List.of(
+        List<StepResult> steps = JdkCompat.immutableList(
                 createMockStepResult(1, 100, 10000.0, 5, 20, 0.0, 15.0, 128),
                 createMockStepResult(2, 500, 20000.0, 10, 40, 0.5, 30.0, 256)
         );
@@ -41,7 +42,7 @@ public class BenchmarkChartGeneratorTest {
 
     @Test
     public void testP50AndP99LatencyCharts() {
-        List<StepResult> steps = List.of(
+        List<StepResult> steps = JdkCompat.immutableList(
                 createMockStepResult(1, 100, 10000.0, 5, 25, 0.0, 15.0, 128),
                 createMockStepResult(2, 500, 20000.0, 15, 60, 0.0, 30.0, 256)
         );
@@ -59,7 +60,7 @@ public class BenchmarkChartGeneratorTest {
 
     @Test
     public void testErrorRateChartGeneration() {
-        List<StepResult> steps = List.of(
+        List<StepResult> steps = JdkCompat.immutableList(
                 createMockStepResult(1, 100, 10000.0, 5, 20, 0.12, 15.0, 128),
                 createMockStepResult(2, 500, 20000.0, 10, 40, 1.45, 30.0, 256)
         );
@@ -72,7 +73,7 @@ public class BenchmarkChartGeneratorTest {
 
     @Test
     public void testCpuAndRamCharts() {
-        List<StepResult> steps = List.of(
+        List<StepResult> steps = JdkCompat.immutableList(
                 createMockStepResult(1, 100, 10000.0, 5, 20, 0.0, 25.5, 128),
                 createMockStepResult(2, 500, 20000.0, 10, 40, 0.0, 65.0, 512)
         );
@@ -90,7 +91,7 @@ public class BenchmarkChartGeneratorTest {
 
     @Test
     public void testGenerateAllCharts() {
-        List<StepResult> steps = List.of(
+        List<StepResult> steps = JdkCompat.immutableList(
                 createMockStepResult(1, 100, 10000.0, 5, 20, 0.0, 25.5, 128)
         );
 

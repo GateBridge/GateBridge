@@ -1,0 +1,40 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: gatebridge-gateway
+  labels:
+    app: gatebridge
+    component: gateway
+spec:
+  type: ClusterIP
+  selector:
+    app: gatebridge
+    component: gateway
+  ports:
+    - name: gateway
+      port: 4001
+      targetPort: 4001
+      protocol: TCP
+    - name: upstream
+      port: 3001
+      targetPort: 3001
+      protocol: TCP
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gatebridge-upstream
+  labels:
+    app: gatebridge
+    component: upstream
+spec:
+  type: ClusterIP
+  selector:
+    app: gatebridge
+    component: upstream
+  ports:
+    - name: upstream
+      port: 3001
+      targetPort: 3001
+      protocol: TCP

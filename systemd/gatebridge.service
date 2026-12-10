@@ -1,0 +1,41 @@
+[Unit]
+Description=GateBridge Gateway / Upstream Service
+Documentation=https://github.com/GateBridge/GateBridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=gatebridge
+Group=gatebridge
+WorkingDirectory=/opt/gatebridge
+ExecStart=/usr/bin/java -jar /opt/gatebridge/gatebridge-core-1.4.9-release.jar
+ExecStop=/bin/kill -TERM $MAINPID
+Restart=always
+RestartSec=5
+StartLimitBurst=5
+StartLimitIntervalSec=60
+
+# GateBridge environment variables
+Environment="GB_BASE_PORT=4001"
+Environment="GB_ROLE=gateway"
+Environment="GB_UPSTREAMS=127.0.0.1:3001"
+Environment="GB_ROUTE=/proxy/**"
+Environment="GB_TARGET_PATH=/hello"
+Environment="JAVA_OPTS=-Xms512m -Xmx1g -XX:+UseG1GC -XX:+AlwaysPreTouch -XX:+ExitOnOutOfMemoryError"
+
+# Resource limits (CPU and memory)
+CPUWeight=1024
+MemoryMax=2G
+MemorySwapMax=0
+LimitNOFILE=1048576
+LimitNPROC=65536
+
+# Basic hardening
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

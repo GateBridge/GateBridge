@@ -15,7 +15,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-public class PerformanceProfileIntegrationTest {
+public class PerformanceProfileIntegrationIT {
 
     @BeforeEach
     public void setUp() {

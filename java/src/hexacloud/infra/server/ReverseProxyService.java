@@ -13,6 +13,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import hexacloud.core.server.PerformanceProfile;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -193,11 +194,11 @@ public class ReverseProxyService {
             }
         }
         if (matchedKey != null) {
-            List<String> newList = new ArrayList<>(existingList != null ? existingList : List.of());
+            List<String> newList = new ArrayList<>(existingList != null ? existingList : Collections.<String>emptyList());
             newList.add(value);
             headers.put(matchedKey, newList);
         } else {
-            headers.put(key, new ArrayList<>(List.of(value)));
+            headers.put(key, new ArrayList<>(Collections.singletonList(value)));
         }
     }
 }

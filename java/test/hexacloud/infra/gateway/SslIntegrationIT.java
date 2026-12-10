@@ -13,7 +13,7 @@ import java.net.ServerSocket;
 import java.io.IOException;
 import java.util.List;
 
-public class SslIntegrationTest {
+public class SslIntegrationIT {
 
     private static class DummySslContextPort implements SslContextPort {
         private final SSLContext context;

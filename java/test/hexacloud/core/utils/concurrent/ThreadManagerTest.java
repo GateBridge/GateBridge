@@ -4,11 +4,13 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class ThreadManagerTest {
 
@@ -22,6 +24,44 @@ public class ThreadManagerTest {
         pool.shutdown();
         assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS), "Pool did not terminate");
         assertTrue(executed.get() == 1, "Virtual thread pool did not execute task");
+    }
+
+    @Test
+    public void testNewVirtualThreadPoolHandlesManyTasksWithoutUnboundedThreads() throws InterruptedException {
+        ExecutorService pool = ThreadManager.newVirtualThreadPool();
+        try {
+            int taskCount = 2000;
+            AtomicLong completed = new AtomicLong(0);
+            CountDownLatch latch = new CountDownLatch(taskCount);
+
+            for (int i = 0; i < taskCount; i++) {
+                pool.execute(() -> {
+                    try {
+                        // Simulate a brief blocking benchmark-client task.
+                        Thread.sleep(10);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        completed.incrementAndGet();
+                        latch.countDown();
+                    }
+                });
+            }
+
+            assertTrue(latch.await(30, TimeUnit.SECONDS), "Not all tasks completed in time");
+            assertEquals(taskCount, completed.get(), "Not all submitted tasks were executed");
+        } finally {
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS), "Pool did not terminate after shutdownNow");
+        }
+    }
+
+    @Test
+    public void testNewVirtualThreadPoolShutdownNowTerminates() throws InterruptedException {
+        ExecutorService pool = ThreadManager.newVirtualThreadPool();
+        pool.shutdownNow();
+        assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS), "Pool did not terminate after shutdownNow");
+        assertTrue(pool.isTerminated(), "Pool should be terminated");
     }
 
     @Test

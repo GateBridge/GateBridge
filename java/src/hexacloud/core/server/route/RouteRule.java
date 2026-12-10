@@ -70,7 +70,7 @@ public class RouteRule {
             }
             if (requestPath.startsWith(prefix + "/")) {
                 String remainder = requestPath.substring(prefix.length() + 1);
-                return !remainder.contains("/"); // Garante apenas 1 nível de profundidade
+                return !remainder.contains("/"); // Ensures only 1 level of depth
             }
             return false;
         }

@@ -8,6 +8,7 @@ import hexacloud.core.ports.RunningGatewayPort;
 import hexacloud.core.server.HttpEngine;
 import hexacloud.core.server.ServerTransport;
 import hexacloud.core.server.route.RouteRegistry;
+import hexacloud.core.utils.common.JdkCompat;
 import hexacloud.infra.gateway.GatewayFactory;
 import org.junit.jupiter.api.Test;
 
@@ -26,7 +27,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-public class L7TraceabilityHeadersTest {
+public class L7TraceabilityHeadersIT {
 
     private int findFreePort() throws Exception {
         for (int i = 0; i < 50; i++) {
@@ -71,7 +72,7 @@ public class L7TraceabilityHeadersTest {
         ServerNode node = new ServerNode("trace-node", "http://127.0.0.1", backendPort, NodeStatus.ONLINE, false);
         cluster.registerServer(node);
 
-        transport.listen(gatewayPort, new RouteRegistry(), List.of(cluster), Collections.emptyList());
+        transport.listen(gatewayPort, new RouteRegistry(), JdkCompat.immutableList(cluster), Collections.emptyList());
 
         try {
             HttpClient client = HttpClient.newHttpClient();

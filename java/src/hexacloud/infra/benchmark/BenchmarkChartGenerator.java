@@ -1,6 +1,7 @@
 package hexacloud.infra.benchmark;
 
 import hexacloud.infra.benchmark.BenchmarkRunner.StepResult;
+import hexacloud.core.utils.common.StrUtils;
 
 import java.util.List;
 
@@ -93,7 +94,7 @@ public class BenchmarkChartGenerator {
             if (fill > barWidth) fill = barWidth;
             if (fill < 0) fill = 0;
 
-            String bar = "#".repeat(fill) + " ".repeat(barWidth - fill);
+            String bar = StrUtils.repeat("#", fill) + StrUtils.repeat(" ", barWidth - fill);
             String clientsStr = String.format("%,d clients", step.getConcurrency());
             String valStr = formatter.format(val, step);
 

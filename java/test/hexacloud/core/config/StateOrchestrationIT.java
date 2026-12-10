@@ -14,7 +14,7 @@ import hexacloud.core.ports.GatewayBuilderPort;
 import hexacloud.core.ports.RunningGatewayPort;
 import hexacloud.infra.gateway.GatewayFactory;
 
-public class StateOrchestrationTest {
+public class StateOrchestrationIT {
 
     private final String clusterName = "test-orchestration-cluster";
     private final String stateDirPath = "./.test_state";

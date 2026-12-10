@@ -155,7 +155,32 @@
                     <systemPropertyVariables>
                         <net.bytebuddy.experimental>true</net.bytebuddy.experimental>
                     </systemPropertyVariables>
+                    <excludes>
+                        <exclude>**/*IT.java</exclude>
+                    </excludes>
                 </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <version>3.2.5</version>
+                <configuration>
+                    <includes>
+                        <include>**/*IT.java</include>
+                    </includes>
+                    <systemPropertyVariables>
+                        <net.bytebuddy.experimental>true</net.bytebuddy.experimental>
+                    </systemPropertyVariables>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>integration-test</id>
+                        <goals>
+                            <goal>integration-test</goal>
+                            <goal>verify</goal>
+                        </goals>
+                    </execution>
+                </executions>
             </plugin>
             <plugin>
                 <groupId>org.jacoco</groupId>
@@ -276,7 +301,11 @@
                 <maven.compiler.source>1.8</maven.compiler.source>
                 <maven.compiler.target>1.8</maven.compiler.target>
                 <project.sources.dir>target/generated-sources/overlay</project.sources.dir>
-                
+                <!-- Undertow 2.3.x requires Java 11 (class file version 55);
+                     use 2.2.x for Java 8 compatibility (class file version 52) -->
+                <undertow.version>2.2.27.Final</undertow.version>
+                <!-- Mockito 5.x requires Java 11+ (class file version 55);
+                     skip tests entirely on Java 8 to keep CI green -->
                 <maven.test.skip>true</maven.test.skip>
             </properties>
         </profile>
