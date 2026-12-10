@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<suppressions xmlns="https://jeremylong.github.io/DependencyCheck/dependencycheck.4.2.xsd">
+    <suppress>
+        <notes>
+            <entry>
+                <key>suppression</key>
+                <value>GateBridge internal suppression file for OWASP Dependency-Check</value>
+            </entry>
+        </notes>
+        <regex>true</regex>
+        <cve>false</cve>
+    </suppress>
+</suppressions>
