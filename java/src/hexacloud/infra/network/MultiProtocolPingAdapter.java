@@ -7,6 +7,7 @@ import java.net.http.HttpResponse;
 import java.net.http.WebSocket;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutorService;
 
 import hexacloud.core.model.NodeStatus;
 import hexacloud.core.model.ServerNode;
@@ -23,13 +24,15 @@ import hexacloud.core.config.ClusterConfig;
 public class MultiProtocolPingAdapter implements PingClientPort {
 
     private final HttpClient client;
+    private final ExecutorService executor;
     private static final java.util.concurrent.ConcurrentHashMap<String, java.util.regex.Pattern> PATTERN_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
 
     public MultiProtocolPingAdapter() {
+        this.executor = ThreadManager.newVirtualThreadPool();
         this.client = HttpClient.newBuilder()
             .connectTimeout(ClusterConfig.HTTP_CONNECT_TIMEOUT)
             .version(ClusterConfig.HTTP_VERSION.resolveHttpVersion(ClusterConfig.HTTP_VERSION))
-            .executor(ThreadManager.newVirtualThreadPool())
+            .executor(this.executor)
             .build();
     }
 
@@ -39,7 +42,9 @@ public class MultiProtocolPingAdapter implements PingClientPort {
 
         switch (node.pingProtocol()) {
             case NONE: {
-                setNode(node);
+                synchronized (node) {
+                    setNode(node);
+                }
                 return CompletableFuture.completedFuture(new PingResult(node.status(), false));
             }
             case WEBSOCKET: {return fetchWsPingAsync(clusterName, node, uriStr);}
@@ -97,45 +102,49 @@ public class MultiProtocolPingAdapter implements PingClientPort {
         long startTime = System.currentTimeMillis();
         return client.sendAsync(reqBuilder.build(), HttpResponse.BodyHandlers.ofString())
             .thenApply(res -> {
-                long latency = System.currentTimeMillis() - startTime;
-                node.setLatencyMs((int) latency);
-                
-                if (res.statusCode() >= 200 && res.statusCode() < 300) {
-                    String body = res.body();
-                    String runtime = extractJsonField(body, "language");
-                    boolean hasTelemetry = false;
-                    if (runtime != null) {
-                        node.setRuntime(runtime);
-                        hasTelemetry = true;
-                    }
+                synchronized (node) {
+                    long latency = System.currentTimeMillis() - startTime;
+                    node.setLatencyMs((int) latency);
                     
-                    String cpuStr = extractJsonField(body, "cpu");
-                    if (cpuStr != null) {
-                        try {
-                            node.setCpuUsage(Double.parseDouble(cpuStr));
+                    if (res.statusCode() >= 200 && res.statusCode() < 300) {
+                        String body = res.body();
+                        String runtime = extractJsonField(body, "language");
+                        boolean hasTelemetry = false;
+                        if (runtime != null) {
+                            node.setRuntime(runtime);
                             hasTelemetry = true;
-                        } catch (Exception e) {
-                            DebugUtils.error(clusterName, node.getFullHost(), "Failed to parse CPU usage value from HTTP ping: " + cpuStr, e);
                         }
-                    }
-                    
-                    String ramStr = extractJsonField(body, "ram");
-                    if (ramStr != null) {
-                        try {
-                            node.setRamUsage(Double.parseDouble(ramStr));
-                            hasTelemetry = true;
-                        } catch (Exception e) {
-                            DebugUtils.error(clusterName, node.getFullHost(), "Failed to parse RAM usage value from HTTP ping: " + ramStr, e);
+                        
+                        String cpuStr = extractJsonField(body, "cpu");
+                        if (cpuStr != null) {
+                            try {
+                                node.setCpuUsage(Double.parseDouble(cpuStr));
+                                hasTelemetry = true;
+                            } catch (Exception e) {
+                                DebugUtils.error(clusterName, node.getFullHost(), "Failed to parse CPU usage value from HTTP ping: " + cpuStr, e);
+                            }
                         }
+                        
+                        String ramStr = extractJsonField(body, "ram");
+                        if (ramStr != null) {
+                            try {
+                                node.setRamUsage(Double.parseDouble(ramStr));
+                                hasTelemetry = true;
+                            } catch (Exception e) {
+                                DebugUtils.error(clusterName, node.getFullHost(), "Failed to parse RAM usage value from HTTP ping: " + ramStr, e);
+                            }
+                        }
+                        return new PingResult(NodeStatus.ONLINE, hasTelemetry);
+                    } else {
+                        setNode(node);
+                        return new PingResult(NodeStatus.UNSTABLE, false);
                     }
-                    return new PingResult(NodeStatus.ONLINE, hasTelemetry);
-                } else {
-                    setNode(node);
-                    return new PingResult(NodeStatus.UNSTABLE, false);
                 }
             })
             .exceptionally(ex -> {
-                setNode(node);
+                synchronized (node) {
+                    setNode(node);
+                }
                 DebugUtils.error(clusterName, node.getFullHost(), "Ping connection failed for host: " + node.getFullHost(), ex);
                 return new PingResult(NodeStatus.OFFLINE, false);
             });
@@ -153,7 +162,9 @@ public class MultiProtocolPingAdapter implements PingClientPort {
                 @Override
                 public void onOpen(WebSocket webSocket) {
                     long latency = System.currentTimeMillis() - startTime;
-                    node.setLatencyMs((int) latency);
+                    synchronized (node) {
+                        node.setLatencyMs((int) latency);
+                    }
                     webSocket.sendText("ping", true);
                     webSocket.request(1);
                 }
@@ -162,35 +173,37 @@ public class MultiProtocolPingAdapter implements PingClientPort {
                 public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
                     payload.append(data);
                     if (last) {
-                        String body = payload.toString();
-                        String runtime = extractJsonField(body, "language");
-                        boolean hasTelemetry = false;
-                        if (runtime != null) {
-                            node.setRuntime(runtime);
-                            hasTelemetry = true;
-                        }
-
-                        String cpuStr = extractJsonField(body, "cpu");
-                        if (cpuStr != null) {
-                            try {
-                                node.setCpuUsage(Double.parseDouble(cpuStr));
+                        synchronized (node) {
+                            String body = payload.toString();
+                            String runtime = extractJsonField(body, "language");
+                            boolean hasTelemetry = false;
+                            if (runtime != null) {
+                                node.setRuntime(runtime);
                                 hasTelemetry = true;
-                            } catch (Exception e) {
-                                DebugUtils.error(clusterName, node.getFullHost(), "Failed to parse CPU usage value from WS ping: " + cpuStr, e);
                             }
-                        }
 
-                        String ramStr = extractJsonField(body, "ram");
-                        if (ramStr != null) {
-                            try {
-                                node.setRamUsage(Double.parseDouble(ramStr));
-                                hasTelemetry = true;
-                            } catch (Exception e) {
-                                DebugUtils.error(clusterName, node.getFullHost(), "Failed to parse RAM usage value from WS ping: " + ramStr, e);
+                            String cpuStr = extractJsonField(body, "cpu");
+                            if (cpuStr != null) {
+                                try {
+                                    node.setCpuUsage(Double.parseDouble(cpuStr));
+                                    hasTelemetry = true;
+                                } catch (Exception e) {
+                                    DebugUtils.error(clusterName, node.getFullHost(), "Failed to parse CPU usage value from WS ping: " + cpuStr, e);
+                                }
                             }
+
+                            String ramStr = extractJsonField(body, "ram");
+                            if (ramStr != null) {
+                                try {
+                                    node.setRamUsage(Double.parseDouble(ramStr));
+                                    hasTelemetry = true;
+                                } catch (Exception e) {
+                                    DebugUtils.error(clusterName, node.getFullHost(), "Failed to parse RAM usage value from WS ping: " + ramStr, e);
+                                }
+                            }
+                            future.complete(new PingResult(NodeStatus.ONLINE, hasTelemetry));
+                            webSocket.sendClose(WebSocket.NORMAL_CLOSURE, "Goodbye");
                         }
-                        future.complete(new PingResult(NodeStatus.ONLINE, hasTelemetry));
-                        webSocket.sendClose(WebSocket.NORMAL_CLOSURE, "Goodbye");
                     } else {
                         webSocket.request(1);
                     }
@@ -199,7 +212,9 @@ public class MultiProtocolPingAdapter implements PingClientPort {
 
                 @Override
                 public void onError(WebSocket webSocket, Throwable error) {
-                    setNode(node);
+                    synchronized (node) {
+                        setNode(node);
+                    }
                     DebugUtils.error(clusterName, node.getFullHost(), "WS connection failed for host: " + node.getFullHost(), error);
                     future.complete(new PingResult(NodeStatus.OFFLINE, false));
                 }
@@ -207,7 +222,9 @@ public class MultiProtocolPingAdapter implements PingClientPort {
 
         return future.orTimeout(ClusterConfig.HTTP_REQUEST_TIMEOUT.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS)
             .exceptionally(ex -> {
-                setNode(node);
+                synchronized (node) {
+                    setNode(node);
+                }
                 return new PingResult(NodeStatus.OFFLINE, false);
             });
     }
@@ -229,7 +246,7 @@ public class MultiProtocolPingAdapter implements PingClientPort {
                 DebugUtils.error(clusterName, node.getFullHost(), "TCP connection failed for host: " + node.getFullHost(), e);
                 return new PingResult(NodeStatus.OFFLINE, false);
             }
-        }, ThreadManager.newVirtualThreadPool());
+        }, this.executor);
     }
 
     private CompletableFuture<PingResult> fetchUdpPingAsync(String clusterName, ServerNode node, String uriStr) {
@@ -253,7 +270,7 @@ public class MultiProtocolPingAdapter implements PingClientPort {
                 DebugUtils.error(clusterName, node.getFullHost(), "UDP connection failed for host: " + node.getFullHost(), e);
                 return new PingResult(NodeStatus.OFFLINE, false);
             }
-        }, ThreadManager.newVirtualThreadPool());
+        }, this.executor);
     }
 
     private CompletableFuture<PingResult> fetchGrpcPingAsync(String clusterName, ServerNode node, String uriStr) {
@@ -273,7 +290,7 @@ public class MultiProtocolPingAdapter implements PingClientPort {
                 DebugUtils.error(clusterName, node.getFullHost(), "gRPC connection failed for host: " + node.getFullHost(), e);
                 return new PingResult(NodeStatus.OFFLINE, false);
             }
-        }, ThreadManager.newVirtualThreadPool());
+        }, this.executor);
     }
 
     private String extractJsonField(String json, String field) {
@@ -291,21 +308,29 @@ public class MultiProtocolPingAdapter implements PingClientPort {
     }
 
     private void setNode(ServerNode node) {
-        setNode(node, 0, 0.0, 0.0);
+        synchronized (node) {
+            setNode(node, 0, 0.0, 0.0);
+        }
     }
 
     private void setNode(ServerNode node, int latency, String runtime) {
-        setNode(node, latency, 0.0, 0.0, runtime);
+        synchronized (node) {
+            setNode(node, latency, 0.0, 0.0, runtime);
+        }
     }
 
     private void setNode(ServerNode node, int latency, double cpuUsage, double ramUsage) {
-        node.setLatencyMs(latency);
-        node.setCpuUsage(cpuUsage);
-        node.setRamUsage(ramUsage);
+        synchronized (node) {
+            node.setLatencyMs(latency);
+            node.setCpuUsage(cpuUsage);
+            node.setRamUsage(ramUsage);
+        }
     }
 
     private void setNode(ServerNode node, int latency, double cpuUsage, double ramUsage, String runtime) {
-        setNode(node, latency, cpuUsage, ramUsage);
-        node.setRuntime(runtime);
+        synchronized (node) {
+            setNode(node, latency, cpuUsage, ramUsage);
+            node.setRuntime(runtime);
+        }
     }
 }
