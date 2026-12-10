@@ -45,7 +45,7 @@
         <!-- Dependency / Plugin Versions -->
         <source-overlay-plugin.version>1.0.5</source-overlay-plugin.version>
         <slf4j.version>2.0.12</slf4j.version>
-        <junit.version>5.10.2</junit.version>
+        <junit.version>5.11.2</junit.version>
         <mockito.version>5.14.2</mockito.version>
         <lombok.version>1.18.38</lombok.version>
         <undertow.version>2.3.26.Final</undertow.version>
@@ -215,6 +215,25 @@
                 </executions>
             </plugin>
             <plugin>
+                <groupId>org.owasp</groupId>
+                <artifactId>dependency-check-maven</artifactId>
+                <version>8.4.3</version>
+                <configuration>
+                    <failBuildOnCVSS>0</failBuildOnCVSS>
+                    <failOnError>false</failOnError>
+                    <suppressionFile>owasp-suppressions.xml</suppressionFile>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>dependency-check</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>check</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
                 <groupId>com.github.watashi-00</groupId>
                 <artifactId>source-overlay-plugin</artifactId>
                 <version>${source-overlay-plugin.version}</version>
@@ -237,7 +256,8 @@
                 </configuration>
                 <executions>
                     <execution>
-                        <!-- TODO: Plugin execution not covered by lifecycle configuration: com.github.watashi-00:source-overlay-plugin:1.0.5:overlay (execution: default, phase: generate-sources) -->
+                        <!-- source-overlay-plugin is a GateBridge-owned plugin (github.com/GateBridge/source-overlay-plugin)
+                             used to merge Java 21 → 17 → 8 sources during generate-sources phase -->
                         <phase>generate-sources</phase>
                         <goals>
                             <goal>overlay</goal>
@@ -294,7 +314,7 @@
             <dependency>
                 <groupId>org.junit.platform</groupId>
                 <artifactId>junit-platform-commons</artifactId>
-                <version>1.10.2</version>
+                <version>1.11.2</version>
             </dependency>
 
         
