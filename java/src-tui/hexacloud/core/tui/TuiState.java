@@ -12,11 +12,17 @@ import hexacloud.core.model.ServerNode;
 public class TuiState {
     
     public int currentView = 0; // 0 = VIEW_DASHBOARD, 1 = VIEW_CLUSTER_DETAIL, 2 = VIEW_FULL_LOGS, 3 = VIEW_NODE_CONFIG
-    public int activePanel = 0;  // 0 = PANEL_CLUSTERS, 1 = PANEL_SERVICES
+    /** Focused dashboard panel: PANEL_CLUSTERS, PANEL_NODES or PANEL_LOGS. */
+    public int activePanel = 0;
     public int selectedClusterIndex = 0;
     public int selectedNodeIndex = 0;
     public int selectedLogIndex = 0;
     public int selectedTreeIndex = 0;
+    /** Selected row in the dashboard logs strip; -1 follows the tail. */
+    public int dashboardLogIndex = -1;
+    /** Last time each node (by full host) was observed ONLINE, for "last seen". */
+    public final java.util.Map<String, Long> nodeLastSeenOnline =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     public final List<TuiTreeNode> rootTreeNodes = new ArrayList<>();
 
