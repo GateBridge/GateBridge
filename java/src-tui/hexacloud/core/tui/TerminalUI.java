@@ -5,28 +5,29 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+import dev.watashi.tui4j.Program;
+
 import hexacloud.core.cluster.Cluster;
 import hexacloud.core.cluster.ClusterRegistry;
 import hexacloud.core.event.TuiEvent;
 import hexacloud.core.model.ServerNode;
 import hexacloud.core.utils.common.Casts;
 import hexacloud.core.utils.common.DebugUtils;
-import hexacloud.core.utils.terminal.NativeTerminal;
 import hexacloud.core.ports.RunningGatewayPort;
 
 /**
- * Main coordinator for the DevOps TUI console dashboard.
- * Delegates rendering, keyboard processing, and text dialogues to sub-components.
+ * Main coordinator for the DevOps TUI console dashboard, built on tui4j.
+ * Owns the shared {@link TuiState}, feature flags, gateway registry and
+ * state fetching; rendering, input and the event loop live in
+ * {@link GateBridgeTuiApp} / {@link Program}.
  */
 public class TerminalUI implements hexacloud.core.ports.TerminalUiPort {
 
     private String displayName;
     private final TuiState state = new TuiState();
-    
-    private final TuiRenderer renderer;
+
     private final TuiKeyHandler keyHandler;
     private final TuiPrompts prompts;
-    private final hexacloud.core.tui.engine.TuiEventLoop eventLoop;
 
     // Feature Flags
     private boolean readOnly = false;
@@ -40,18 +41,18 @@ public class TerminalUI implements hexacloud.core.ports.TerminalUiPort {
 
     private static final Map<String, RunningGatewayPort> activeGateways = new ConcurrentHashMap<>();
     private static final Map<String, Integer> gatewayPorts = new ConcurrentHashMap<>();
-    private final java.util.concurrent.Semaphore redrawSemaphore = new java.util.concurrent.Semaphore(0);
-    private volatile boolean bypassDebounce = false;
+    private volatile Program<GateBridgeTuiApp.Model> program;
 
+    /** Asks the running TUI to refresh; safe to call from any thread. */
     public void triggerRedraw() {
-        triggerRedraw(false);
+        Program<GateBridgeTuiApp.Model> current = program;
+        if (current != null) {
+            current.send(new GateBridgeTuiApp.ExternalRefreshMsg());
+        }
     }
 
     public void triggerRedraw(boolean immediate) {
-        if (immediate) {
-            bypassDebounce = true;
-        }
-        redrawSemaphore.release();
+        triggerRedraw();
     }
 
     /**
@@ -77,22 +78,12 @@ public class TerminalUI implements hexacloud.core.ports.TerminalUiPort {
      */
     public TerminalUI(String displayName) {
         this.displayName = displayName != null ? displayName : "GateBridge Control Plane";
-        this.renderer = new TuiRenderer(this);
         this.keyHandler = new TuiKeyHandler(this);
         this.prompts = new TuiPrompts(this);
-        this.eventLoop = new hexacloud.core.tui.engine.TuiEventLoop(this);
     }
 
     public TuiState state() {
         return state;
-    }
-
-    public hexacloud.core.tui.engine.TuiEventLoop eventLoop() {
-        return eventLoop;
-    }
-
-    public TuiRenderer renderer() {
-        return renderer;
     }
 
     public TuiKeyHandler keyHandler() {
@@ -209,40 +200,19 @@ public class TerminalUI implements hexacloud.core.ports.TerminalUiPort {
         System.out.println(">>> Standard logging is active. Press ENTER to open the DevOps TUI Dashboard anytime.");
 
         hexacloud.core.utils.concurrent.ThreadManager.startVirtual("TuiToggleListener", () -> {
-            boolean toggleActive = false;
             while (true) {
-                if (!toggleActive) {
-                    try {
-                        boolean enterPressed = false;
-                        java.io.File ttyFile = new java.io.File("/dev/tty");
-                        if (ttyFile.exists()) {
-                            try (java.io.FileInputStream fis = new java.io.FileInputStream(ttyFile)) {
-                                int b = fis.read();
-                                if (b == 10 || b == 13 || b == 'm' || b == 'M') {
-                                    enterPressed = true;
-                                }
-                            }
-                        } else {
-                            int key = NativeTerminal.readKey();
-                            if (key == 10 || key == 13 || key == 'm' || key == 'M') {
-                                enterPressed = true;
-                            }
+                try {
+                    if (readToggleKey()) {
+                        try {
+                            // Blocks until the TUI exits (Q / Ctrl+C).
+                            this.run();
+                        } finally {
+                            System.out.println("\n>>> DevOps TUI detached. Gateway is still running in background.");
+                            System.out.println(">>> Press ENTER to open the DevOps TUI Dashboard again.");
                         }
-
-                        if (enterPressed) {
-                            toggleActive = true;
-                            try {
-                                // This blocks until the TUI exits (state.running = false)
-                                this.run();
-                            } finally {
-                                toggleActive = false;
-                                System.out.println("\n>>> DevOps TUI detached. Gateway is still running in background.");
-                                System.out.println(">>> Press ENTER to open the DevOps TUI Dashboard again.");
-                            }
-                        }
-                    } catch (Exception e) {
-                        // Ignore TTY read errors
                     }
+                } catch (Exception e) {
+                    // Ignore TTY read errors
                 }
                 try {
                     Thread.sleep(100);
@@ -253,12 +223,25 @@ public class TerminalUI implements hexacloud.core.ports.TerminalUiPort {
         });
     }
 
+    private boolean readToggleKey() throws Exception {
+        java.io.File ttyFile = new java.io.File("/dev/tty");
+        int b;
+        if (ttyFile.exists()) {
+            try (java.io.FileInputStream fis = new java.io.FileInputStream(ttyFile)) {
+                b = fis.read();
+            }
+        } else {
+            b = System.in.read();
+        }
+        return b == 10 || b == 13 || b == 'm' || b == 'M';
+    }
+
     public boolean isGatewayActive(String clusterName) {
         return activeGateways.containsKey(clusterName);
     }
 
     /**
-     * Launch the TUI loop.
+     * Launch the TUI loop on tui4j; blocks until the user quits.
      */
     public void run() {
         state.running = true;
@@ -266,31 +249,20 @@ public class TerminalUI implements hexacloud.core.ports.TerminalUiPort {
             DebugUtils.setTuiModeActive(true);
         }
 
-        NativeTerminal.initTerminal();
-        registerShutdownHook();
-
         hexacloud.core.event.EventListener<hexacloud.core.event.Event> interceptor = null;
         try {
-            eventLoop.start();
             interceptor = registerEventBusInterceptors();
             initializeStateAndSubscriptions();
-            startInputReader();
-
-            // Initial render
-            renderer.draw();
-
-            executeRedrawLoop();
+            program = Program.<GateBridgeTuiApp.Model>builder(new GateBridgeTuiApp(this))
+                    .title(displayName)
+                    .build();
+            program.run();
         } catch (Exception e) {
-            NativeTerminal.resetTerminal();
             e.printStackTrace();
         } finally {
-            eventLoop.stop();
+            program = null;
             cleanup(interceptor);
         }
-    }
-
-    private void registerShutdownHook() {
-        Runtime.getRuntime().addShutdownHook(new Thread(NativeTerminal::resetTerminal));
     }
 
     private hexacloud.core.event.EventListener<hexacloud.core.event.Event> registerEventBusInterceptors() {
@@ -337,88 +309,24 @@ public class TerminalUI implements hexacloud.core.ports.TerminalUiPort {
     }
 
     private void initializeStateAndSubscriptions() {
-        // Load persisted state configuration files from disk
         hexacloud.core.config.ClusterStatePersistence.loadState();
-
-        // Direct logs notifications to trigger TUI redraws
-        DebugUtils.setLogListener(() -> triggerRedraw(false));
-
-        // Fetch initial configuration & clusters list
-        fetchClusterNames();
-        fetchGlobalConfig();
-        if (!state.clusterNames.isEmpty()) {
+        DebugUtils.setLogListener(this::triggerRedraw);
+        refreshState();
+        if (!state.clusterNames.isEmpty() && state.selectedClusterName.isEmpty()) {
             state.selectedClusterName = state.clusterNames.get(0);
             fetchNodeStatus();
             fetchClusterConfig(state.selectedClusterName);
         }
-
-        // Subscribe to Global Event Bus for event-driven redraw triggers
-        hexacloud.core.event.EventBusManager.getGlobal().sub(hexacloud.core.cluster.event.ClusterEvent.NodeStatusChanged.class, event -> triggerRedraw());
-        hexacloud.core.event.EventBusManager.getGlobal().sub(hexacloud.core.cluster.event.ClusterEvent.NodeTelemetryUpdated.class, event -> triggerRedraw());
-        hexacloud.core.event.EventBusManager.getGlobal().sub(hexacloud.core.cluster.event.ClusterEvent.NodeEventSubmitted.class, event -> triggerRedraw());
-        hexacloud.core.event.EventBusManager.getGlobal().sub(hexacloud.core.cluster.event.ClusterEvent.NodeRegistered.class, event -> triggerRedraw());
-        hexacloud.core.event.EventBusManager.getGlobal().sub(hexacloud.core.cluster.event.ClusterEvent.NodeDeregistered.class, event -> triggerRedraw());
-        hexacloud.core.event.EventBusManager.getGlobal().sub(hexacloud.core.cluster.event.ClusterEvent.ClusterRegistered.class, event -> triggerRedraw());
     }
 
-    private void startInputReader() {
-        hexacloud.core.utils.concurrent.ThreadManager.startVirtual("TuiInputReader", () -> {
-            while (state.running) {
-                try {
-                    int key = NativeTerminal.readKey();
-                    if (key != -1) {
-                        eventLoop.postEvent(new hexacloud.core.tui.engine.UIEvent.KeyPressEvent(key));
-                    }
-                } catch (Throwable t) {
-                    // Prevent virtual thread death on unexpected exception
-                }
-                try {
-                    Thread.sleep(50);
-                } catch (InterruptedException e) {
-                    break;
-                }
-            }
-        });
-    }
-
-    private void executeRedrawLoop() {
-        long lastRedrawNano = 0;
-        final long minFrameIntervalMs = 33; // ~30 FPS ceiling
-
-        while (state.running) {
-            try {
-                // Block until an event releases the semaphore
-                redrawSemaphore.acquire();
-
-                long nowNano = System.nanoTime();
-                long elapsedMs = (lastRedrawNano == 0) ? minFrameIntervalMs : (nowNano - lastRedrawNano) / 1_000_000L;
-
-                boolean isBypass = bypassDebounce;
-                if (isBypass) {
-                    bypassDebounce = false;
-                }
-
-                if (!isBypass && elapsedMs < minFrameIntervalMs) {
-                    Thread.sleep(minFrameIntervalMs - elapsedMs);
-                }
-                redrawSemaphore.drainPermits();
-
-                if (state.running) {
-                    // Dynamically update state data before drawing
-                    fetchClusterNames();
-                    if (!state.selectedClusterName.isEmpty()) {
-                        fetchNodeStatus();
-                        fetchClusterConfig(state.selectedClusterName);
-                    }
-                    fetchGlobalConfig();
-
-                    renderer.draw();
-                    lastRedrawNano = System.nanoTime();
-                }
-            } catch (InterruptedException e) {
-                break;
-            }
+    /** Reloads clusters, nodes and config into {@link TuiState}. */
+    public void refreshState() {
+        fetchClusterNames();
+        if (!state.selectedClusterName.isEmpty()) {
+            fetchNodeStatus();
+            fetchClusterConfig(state.selectedClusterName);
         }
+        fetchGlobalConfig();
     }
 
     private void cleanup(hexacloud.core.event.EventListener<hexacloud.core.event.Event> interceptor) {
@@ -426,12 +334,10 @@ public class TerminalUI implements hexacloud.core.ports.TerminalUiPort {
         if (interceptor != null) {
             hexacloud.core.event.EventBusManager.getGlobal().removeInterceptor(interceptor);
         }
-        NativeTerminal.resetTerminal();
         if (redirectSystemOut) {
             DebugUtils.setTuiModeActive(false);
         }
         if (!readOnly && !isToggleMode) {
-            // Stop all gateways if not read-only and not toggle mode
             for (RunningGatewayPort gw : activeGateways.values()) {
                 try {
                     gw.stop();
@@ -456,14 +362,14 @@ public class TerminalUI implements hexacloud.core.ports.TerminalUiPort {
         }
         onlineNames.sort(String::compareTo);
         offlineNames.sort(String::compareTo);
-        
+
         List<String> sortedNames = new ArrayList<>();
         sortedNames.addAll(onlineNames);
         sortedNames.addAll(offlineNames);
-        
+
         String previousSelected = state.selectedClusterName;
         state.clusterNames = sortedNames;
-        
+
         if (!sortedNames.isEmpty()) {
             int index = sortedNames.indexOf(previousSelected);
             if (index != -1) {
@@ -484,7 +390,7 @@ public class TerminalUI implements hexacloud.core.ports.TerminalUiPort {
         for (String clusterName : state.clusterNames) {
             TuiState.GatewayConfig cfg = new TuiState.GatewayConfig();
             cfg.clusterName = clusterName;
-            
+
             RunningGatewayPort activeGw = activeGateways.get(clusterName);
             if (activeGw != null) {
                 cfg.gatewayName = activeGw.getGatewayName();
@@ -551,7 +457,7 @@ public class TerminalUI implements hexacloud.core.ports.TerminalUiPort {
         }
         if (state.selectedNodeIndex < 0) state.selectedNodeIndex = 0;
         if (state.selectedNodeIndex >= state.nodes.size()) state.selectedNodeIndex = state.nodes.size() - 1;
-        
+
         if (state.selectedNodeIndex < state.servicesViewportStart) {
             state.servicesViewportStart = state.selectedNodeIndex;
         } else if (state.selectedNodeIndex >= state.servicesViewportStart + visibleCount) {
@@ -566,7 +472,7 @@ public class TerminalUI implements hexacloud.core.ports.TerminalUiPort {
         }
         if (state.selectedLogIndex < 0) state.selectedLogIndex = 0;
         if (state.selectedLogIndex >= totalLogs) state.selectedLogIndex = totalLogs - 1;
-        
+
         if (state.selectedLogIndex < state.logViewportStart) {
             state.logViewportStart = state.selectedLogIndex;
         } else if (state.selectedLogIndex >= state.logViewportStart + visibleCount) {

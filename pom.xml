@@ -48,6 +48,7 @@
         <junit.version>5.11.2</junit.version>
         <mockito.version>5.14.2</mockito.version>
         <lombok.version>1.18.38</lombok.version>
+        <tui4j.version>0.1.0</tui4j.version>
         <undertow.version>2.3.26.Final</undertow.version>
         <jacoco.version>0.8.12</jacoco.version>
         <checkstyle.version>3.3.1</checkstyle.version>
@@ -319,6 +320,39 @@
                 <maven.compiler.release>17</maven.compiler.release>
                 <project.sources.dir>target/generated-sources/overlay</project.sources.dir>
             </properties>
+            <dependencies>
+                <!-- tui4j requires Java 17; the TUI sources live in
+                     java/src-tui, shared by the Java 17 and 21 builds;
+                     the Java 8 overlay ships a stub TerminalUI instead. -->
+                <dependency>
+                    <groupId>io.github.watashi-00</groupId>
+                    <artifactId>tui4j</artifactId>
+                    <version>${tui4j.version}</version>
+                </dependency>
+            </dependencies>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>build-helper-maven-plugin</artifactId>
+                        <version>3.6.0</version>
+                        <executions>
+                            <execution>
+                                <id>add-tui-sources</id>
+                                <phase>generate-sources</phase>
+                                <goals>
+                                    <goal>add-source</goal>
+                                </goals>
+                                <configuration>
+                                    <sources>
+                                        <source>java/src-tui</source>
+                                    </sources>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
         </profile>
 
         <profile>
@@ -330,6 +364,37 @@
             <properties>
                 <maven.compiler.release>21</maven.compiler.release>
             </properties>
+            <dependencies>
+                <!-- tui4j requires Java 17; see the java17 profile. -->
+                <dependency>
+                    <groupId>io.github.watashi-00</groupId>
+                    <artifactId>tui4j</artifactId>
+                    <version>${tui4j.version}</version>
+                </dependency>
+            </dependencies>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>build-helper-maven-plugin</artifactId>
+                        <version>3.6.0</version>
+                        <executions>
+                            <execution>
+                                <id>add-tui-sources</id>
+                                <phase>generate-sources</phase>
+                                <goals>
+                                    <goal>add-source</goal>
+                                </goals>
+                                <configuration>
+                                    <sources>
+                                        <source>java/src-tui</source>
+                                    </sources>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
         </profile>
 
     </profiles>
