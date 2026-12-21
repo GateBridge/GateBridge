@@ -407,6 +407,9 @@ public class Cluster {
             }
             DebugUtils.info("Registering server on host: " + host + ", port: " + port);
             host = validHost(host);
+            if (host == null) {
+                return;
+            }
             added = addClusterNode(new ServerNode(host, port, status, isExternal));
         } finally {
             lock.unlock();
@@ -457,11 +460,15 @@ public class Cluster {
             return null;
         }
 
-        if (!host.matches("^[a-zA-Z]+://.*")) {
+        if (!host.matches("^[a-zA-Z][a-zA-Z0-9+.-]*://.*")) {
             host = "http://" + host;
         }
         while (host.endsWith("/") || host.endsWith(":")) {
             host = host.substring(0, host.length() - 1);
+        }
+        if (!ServerNode.isValidHost(host)) {
+            DebugUtils.error(this.clusterName, null, "Invalid host: " + host);
+            return null;
         }
         return host;
     }
@@ -473,6 +480,10 @@ public class Cluster {
         }
         if (node.host() == null || node.host().isEmpty()) {
             DebugUtils.error(this.clusterName, null, "Invalid server node: host is null or empty");
+            return false;
+        }
+        if (!ServerNode.isValidHost(node.host())) {
+            DebugUtils.error(this.clusterName, null, "Invalid server node: malformed host '" + node.host() + "'");
             return false;
         }
         if (node.port() < 0 || node.port() > 65535) {

@@ -154,6 +154,28 @@ public class ConnectionRegistryTest {
     }
 
     @Test
+    public void testReclaimIdleConnectionsWithPerProtocolTimeouts() {
+        long now = System.currentTimeMillis();
+        ConnectionContext httpOld = new ConnectionContextImpl("http-old", "HTTP", "127.0.0.1:1", null, now - 10000);
+        ConnectionContext tcpOld = new ConnectionContextImpl("tcp-old", "TCP", "127.0.0.1:2", null, now - 10000);
+        ConnectionContext wsNew = new ConnectionContextImpl("ws-new", "WS", "127.0.0.1:3", null, now);
+        registry.registerConnection(httpOld);
+        registry.registerConnection(tcpOld);
+        registry.registerConnection(wsNew);
+
+        java.util.Map<String, Long> protocolTimeouts = new java.util.HashMap<>();
+        protocolTimeouts.put("HTTP", 20000L);
+        protocolTimeouts.put("TCP", 5000L);
+        protocolTimeouts.put("WS", 60000L);
+
+        int reclaimed = registry.reclaimIdleConnections(5000, protocolTimeouts);
+        assertEquals(1, reclaimed);
+        assertTrue(registry.containsConnection("http-old"));
+        assertFalse(registry.containsConnection("tcp-old"));
+        assertTrue(registry.containsConnection("ws-new"));
+    }
+
+    @Test
     public void testNotifyError() {
         List<Throwable> errors = new ArrayList<>();
         registry.addLifecycleListener(new ConnectionLifecycleListener() {

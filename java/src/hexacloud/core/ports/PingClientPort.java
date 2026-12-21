@@ -10,4 +10,10 @@ import hexacloud.core.model.ServerNode;
  */
 public interface PingClientPort {
     CompletableFuture<PingResult> fetchPingAsync(String clusterName, ServerNode node);
+
+    /**
+     * Releases resources (HTTP clients, executors) held by this ping client.
+     */
+    default void close() {
+    }
 }

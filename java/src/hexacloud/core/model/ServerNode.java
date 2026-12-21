@@ -311,6 +311,97 @@ public class ServerNode {
     }
 
     /**
+     * Validates a node host (raw host, "host:port", IPv6 literal or scheme://host).
+     * Rejects hosts containing spaces or malformed URI/IPv6 syntax.
+     */
+    public static boolean isValidHost(String host) {
+        if (host == null) {
+            return false;
+        }
+        String candidate = host.trim();
+        if (candidate.isEmpty() || !candidate.equals(host)) {
+            return false;
+        }
+        if (!candidate.matches("^[a-zA-Z][a-zA-Z0-9+.-]*://.*")) {
+            candidate = "http://" + candidate;
+        }
+        try {
+            java.net.URI uri = new java.net.URI(candidate);
+            if (uri.getScheme() == null) {
+                return false;
+            }
+            String authority = uri.getRawAuthority();
+            if (authority == null || authority.isEmpty()) {
+                return false;
+            }
+            if (authority.indexOf(' ') >= 0 || authority.indexOf('\t') >= 0
+                    || uri.toString().indexOf(' ') >= 0) {
+                return false;
+            }
+            int at = authority.lastIndexOf('@');
+            if (at >= 0) {
+                authority = authority.substring(at + 1);
+            }
+            if (authority.isEmpty()) {
+                return false;
+            }
+            String hostPart;
+            String portPart = "";
+            if (authority.startsWith("[")) {
+                int close = authority.indexOf(']');
+                if (close <= 1 || authority.indexOf('[', 1) >= 0) {
+                    return false;
+                }
+                hostPart = authority.substring(1, close);
+                String rest = authority.substring(close + 1);
+                if (!rest.isEmpty()) {
+                    if (!rest.startsWith(":")) {
+                        return false;
+                    }
+                    portPart = rest.substring(1);
+                }
+                if (!hostPart.matches("[0-9A-Fa-f:.]+")) {
+                    return false;
+                }
+            } else {
+                if (authority.indexOf('[') >= 0 || authority.indexOf(']') >= 0) {
+                    return false;
+                }
+                int colon = authority.lastIndexOf(':');
+                if (colon >= 0) {
+                    if (authority.indexOf(':') != colon) {
+                        return false;
+                    }
+                    hostPart = authority.substring(0, colon);
+                    portPart = authority.substring(colon + 1);
+                } else {
+                    hostPart = authority;
+                }
+                if (hostPart.isEmpty() || !hostPart.matches("[A-Za-z0-9._~%!$&'()*+,;=-]+")) {
+                    return false;
+                }
+            }
+            if (!portPart.isEmpty()) {
+                if (!portPart.matches("\\d+")) {
+                    return false;
+                }
+                int port;
+                try {
+                    port = Integer.parseInt(portPart);
+                } catch (NumberFormatException e) {
+                    return false;
+                }
+                if (port < 0 || port > 65535) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (java.net.URISyntaxException e) {
+            return false;
+        }
+    }
+
+    /**
      * Return host and port formatted together (e.g. "http://localhost:8080").
      */
     public String getFullHost() {

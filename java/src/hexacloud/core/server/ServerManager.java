@@ -42,7 +42,9 @@ public class ServerManager implements ServerOperations {
     private hexacloud.core.server.HttpEngine httpEngine = hexacloud.core.server.HttpEngine.JDK_DEFAULT;
     private hexacloud.core.server.PerformanceProfile performanceProfile = hexacloud.core.server.PerformanceProfile.STANDARD;
     private hexacloud.core.ports.SslContextPort sslContextPort;
-    private int tcpSoTimeout = 30000;
+    private volatile int tcpSoTimeout = 30000;
+    private volatile int httpIdleTimeoutMs = Integer.getInteger("gatebridge.http.idleTimeoutMs", 60000);
+    private volatile int wsIdleTimeoutMs = Integer.getInteger("gatebridge.ws.idleTimeoutMs", 60000);
     private boolean tcpKeepAlive = true;
     private boolean adminEnabled = Boolean.parseBoolean(System.getProperty("gatebridge.admin.enabled", "true"));
     private String adminHost = System.getProperty("gatebridge.admin.host", "127.0.0.1");
@@ -164,6 +166,16 @@ public class ServerManager implements ServerOperations {
         return this;
     }
 
+    public ServerManager httpIdleTimeout(int timeoutMs) {
+        this.httpIdleTimeoutMs = timeoutMs;
+        return this;
+    }
+
+    public ServerManager wsIdleTimeout(int timeoutMs) {
+        this.wsIdleTimeoutMs = timeoutMs;
+        return this;
+    }
+
     public ServerManager tcpKeepAlive(boolean enabled) {
         this.tcpKeepAlive = enabled;
         return this;
@@ -281,7 +293,7 @@ public class ServerManager implements ServerOperations {
         synchronized (this) {
             if (sweeper == null || sweeper.isShutdown()) {
                 sweeper = ThreadManager.newScheduledThreadPool(1, "ConnectionCleaner");
-                sweeper.scheduleAtFixedRate(() -> connectionRegistry.reclaimIdleConnections(tcpSoTimeout), 10, 10, TimeUnit.SECONDS);
+                sweeper.scheduleAtFixedRate(() -> connectionRegistry.reclaimIdleConnections(tcpSoTimeout, protocolTimeouts()), 10, 10, TimeUnit.SECONDS);
             }
         }
 
@@ -305,6 +317,7 @@ public class ServerManager implements ServerOperations {
             }
             http.setPerformanceProfile(this.performanceProfile);
             http.setConnectionRegistry(this.connectionRegistry);
+            http.setIdleTimeout(this.httpIdleTimeoutMs);
             // HTTP runs on port + HTTP_PORT_OFFSET
             http.listen(port + ClusterConfig.HTTP_PORT_OFFSET, routeRegistry, clusters, customFilters);
             activeTransports.add(http);
@@ -313,6 +326,7 @@ public class ServerManager implements ServerOperations {
         if(wsEnabled) {
             ServerTransport ws = new WsTransport();
             ws.setConnectionRegistry(this.connectionRegistry);
+            ws.setIdleTimeout(this.wsIdleTimeoutMs);
             // WS runs on port + WS_PORT_OFFSET
             ws.listen(port + ClusterConfig.WS_PORT_OFFSET, routeRegistry, clusters, customFilters);
             activeTransports.add(ws);
@@ -321,6 +335,7 @@ public class ServerManager implements ServerOperations {
         if(tcpProxyEnabled) {
             TcpProxyTransport tcpProxy = new TcpProxyTransport();
             tcpProxy.setSoTimeout(this.tcpSoTimeout);
+            tcpProxy.setIdleTimeout(this.tcpSoTimeout);
             tcpProxy.setKeepAlive(this.tcpKeepAlive);
             tcpProxy.setConnectionRegistry(this.connectionRegistry);
             // TCP Proxy runs on port + TCP_PORT_OFFSET
@@ -346,14 +361,27 @@ public class ServerManager implements ServerOperations {
         return this;
     }
 
+    private java.util.Map<String, Long> protocolTimeouts() {
+        java.util.Map<String, Long> timeouts = new java.util.HashMap<>();
+        timeouts.put("HTTP", (long) this.httpIdleTimeoutMs);
+        timeouts.put("WS", (long) this.wsIdleTimeoutMs);
+        timeouts.put("TCP", (long) this.tcpSoTimeout);
+        timeouts.put("TELNET", (long) this.tcpSoTimeout);
+        return timeouts;
+    }
+
     private void stopTransports() {
         if (managementTransport != null) {
             managementTransport.stop();
             managementTransport = null;
         }
-        for(ServerTransport transport : activeTransports) {
-            if(transport != null && transport.isRunning()) {
-                transport.stop();
+        for (ServerTransport transport : activeTransports) {
+            if (transport != null) {
+                try {
+                    transport.stop();
+                } catch (Exception e) {
+                    DebugUtils.error("ServerManager", null, "Error stopping transport", e);
+                }
             }
         }
         activeTransports.clear();

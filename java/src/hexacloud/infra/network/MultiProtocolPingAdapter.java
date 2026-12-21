@@ -27,6 +27,29 @@ public class MultiProtocolPingAdapter implements PingClientPort {
     private volatile ExecutorService executor;
     private static final java.util.concurrent.ConcurrentHashMap<String, java.util.regex.Pattern> PATTERN_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
 
+    @Override
+    public void close() {
+        HttpClient currentClient;
+        ExecutorService currentExecutor;
+        synchronized (this) {
+            currentClient = this.client;
+            currentExecutor = this.executor;
+            this.client = null;
+            this.executor = null;
+        }
+        if (currentClient != null) {
+            try {
+                java.lang.reflect.Method closeMethod = currentClient.getClass().getMethod("close");
+                closeMethod.invoke(currentClient);
+            } catch (Throwable ignored) {
+                // HttpClient.close() is only available on newer JDKs; shutdownNow below stops our executor.
+            }
+        }
+        if (currentExecutor != null) {
+            currentExecutor.shutdownNow();
+        }
+    }
+
     private ExecutorService executor() {
         ExecutorService current = executor;
         if (current == null) {
@@ -113,8 +136,15 @@ public class MultiProtocolPingAdapter implements PingClientPort {
             }
         }
 
+        final URI requestUri;
+        try {
+            requestUri = URI.create(uriStr);
+        } catch (IllegalArgumentException e) {
+            DebugUtils.error(clusterName, node.getFullHost(), "Invalid ping URI: " + uriStr, e);
+            return CompletableFuture.completedFuture(new PingResult(NodeStatus.OFFLINE, false));
+        }
         HttpRequest.Builder reqBuilder = HttpRequest.newBuilder()
-            .uri(URI.create(uriStr))
+            .uri(requestUri)
             .timeout(ClusterConfig.HTTP_REQUEST_TIMEOUT)
             .GET();
 
@@ -123,11 +153,11 @@ public class MultiProtocolPingAdapter implements PingClientPort {
             reqBuilder.header(node.pingHeaderName().trim(), node.pingHeaderValue());
         }
 
-        long startTime = System.currentTimeMillis();
+        long startTime = System.nanoTime();
         return client().sendAsync(reqBuilder.build(), HttpResponse.BodyHandlers.ofString())
             .thenApply(res -> {
                 synchronized (node) {
-                    long latency = System.currentTimeMillis() - startTime;
+                    long latency = (System.nanoTime() - startTime) / 1_000_000L;
                     node.setLatencyMs((int) latency);
                     
                     if (res.statusCode() >= 200 && res.statusCode() < 300) {
@@ -175,17 +205,24 @@ public class MultiProtocolPingAdapter implements PingClientPort {
     }
 
     private CompletableFuture<PingResult> fetchWsPingAsync(String clusterName, ServerNode node, String uriStr) {
-        long startTime = System.currentTimeMillis();
+        final URI wsUri;
+        try {
+            wsUri = URI.create(uriStr);
+        } catch (IllegalArgumentException e) {
+            DebugUtils.error(clusterName, node.getFullHost(), "Invalid WebSocket ping URI: " + uriStr, e);
+            return CompletableFuture.completedFuture(new PingResult(NodeStatus.OFFLINE, false));
+        }
+        long startTime = System.nanoTime();
         CompletableFuture<PingResult> future = new CompletableFuture<>();
 
         client().newWebSocketBuilder()
             .connectTimeout(ClusterConfig.HTTP_CONNECT_TIMEOUT)
-            .buildAsync(URI.create(uriStr), new WebSocket.Listener() {
+            .buildAsync(wsUri, new WebSocket.Listener() {
                 private final StringBuilder payload = new StringBuilder();
 
                 @Override
                 public void onOpen(WebSocket webSocket) {
-                    long latency = System.currentTimeMillis() - startTime;
+                    long latency = (System.nanoTime() - startTime) / 1_000_000L;
                     synchronized (node) {
                         node.setLatencyMs((int) latency);
                     }
@@ -255,14 +292,14 @@ public class MultiProtocolPingAdapter implements PingClientPort {
 
     private CompletableFuture<PingResult> fetchTcpPingAsync(String clusterName, ServerNode node, String uriStr) {
         return CompletableFuture.supplyAsync(() -> {
-            long startTime = System.currentTimeMillis();
+            long startTime = System.nanoTime();
             String hostPart = node.getHostWithoutProtocol();
             if (hostPart.contains("/")) {
                 hostPart = hostPart.substring(0, hostPart.indexOf("/"));
             }
             try (java.net.Socket socket = new java.net.Socket()) {
                 socket.connect(new java.net.InetSocketAddress(hostPart, node.port()), (int) ClusterConfig.HTTP_CONNECT_TIMEOUT.toMillis());
-                long latency = System.currentTimeMillis() - startTime;
+                long latency = (System.nanoTime() - startTime) / 1_000_000L;
                 setNode(node, (int) latency, "TCP");
                 return new PingResult(NodeStatus.ONLINE, false);
             } catch (Exception e) {
@@ -275,7 +312,7 @@ public class MultiProtocolPingAdapter implements PingClientPort {
 
     private CompletableFuture<PingResult> fetchUdpPingAsync(String clusterName, ServerNode node, String uriStr) {
         return CompletableFuture.supplyAsync(() -> {
-            long startTime = System.currentTimeMillis();
+            long startTime = System.nanoTime();
             String hostPart = node.getHostWithoutProtocol();
             if (hostPart.contains("/")) {
                 hostPart = hostPart.substring(0, hostPart.indexOf("/"));
@@ -286,7 +323,7 @@ public class MultiProtocolPingAdapter implements PingClientPort {
                 byte[] buf = new byte[1];
                 java.net.DatagramPacket packet = new java.net.DatagramPacket(buf, buf.length, address, node.port());
                 socket.send(packet);
-                long latency = System.currentTimeMillis() - startTime;
+                long latency = (System.nanoTime() - startTime) / 1_000_000L;
                 setNode(node, (int) latency, "UDP");
                 return new PingResult(NodeStatus.ONLINE, false);
             } catch (Exception e) {
@@ -299,14 +336,14 @@ public class MultiProtocolPingAdapter implements PingClientPort {
 
     private CompletableFuture<PingResult> fetchGrpcPingAsync(String clusterName, ServerNode node, String uriStr) {
         return CompletableFuture.supplyAsync(() -> {
-            long startTime = System.currentTimeMillis();
+            long startTime = System.nanoTime();
             String hostPart = node.getHostWithoutProtocol();
             if (hostPart.contains("/")) {
                 hostPart = hostPart.substring(0, hostPart.indexOf("/"));
             }
             try (java.net.Socket socket = new java.net.Socket()) {
                 socket.connect(new java.net.InetSocketAddress(hostPart, node.port()), (int) ClusterConfig.HTTP_CONNECT_TIMEOUT.toMillis());
-                long latency = System.currentTimeMillis() - startTime;
+                long latency = (System.nanoTime() - startTime) / 1_000_000L;
                 setNode(node, (int) latency,"gRPC");
                 return new PingResult(NodeStatus.ONLINE, false);
             } catch (Exception e) {

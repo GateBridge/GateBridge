@@ -15,6 +15,7 @@ import com.sun.net.httpserver.HttpServer;
 import hexacloud.core.cluster.Cluster;
 import hexacloud.core.cluster.ClusterRegistry;
 import hexacloud.core.server.ServerTransport;
+import hexacloud.core.server.TransportState;
 import hexacloud.core.server.connection.ConnectionContext;
 import hexacloud.core.server.connection.ConnectionContextImpl;
 import hexacloud.core.server.connection.ConnectionRegistry;
@@ -42,9 +43,11 @@ import hexacloud.infra.server.filter.HttpResponseImpl;
  */
 public class HttpTransport implements ServerTransport {
 
-    private HttpServer server;
-    private boolean running = false;
-    private ConnectionRegistry connectionRegistry;
+    private final Object lifecycleLock = new Object();
+    private volatile TransportState state = TransportState.NEW;
+    private volatile HttpServer server;
+    private volatile java.util.concurrent.ExecutorService serverExecutor;
+    private volatile ConnectionRegistry connectionRegistry;
     private final HttpErrorHandler errorHandler = new DefaultHttpErrorHandler();
     private volatile ReverseProxyService reverseProxyService;
 
@@ -125,7 +128,12 @@ public class HttpTransport implements ServerTransport {
 
     @Override
     public void listen(int port, RouteRegistry registry, List<Cluster> clusters, List<HttpFilter> customFilters) {
-        try {
+        synchronized (lifecycleLock) {
+            if (state == TransportState.RUNNING || state == TransportState.STARTING) {
+                return;
+            }
+            state = TransportState.STARTING;
+            try {
             rebuildFilters(clusters, customFilters);
             DebugUtils.info("HTTP Transport (JDK) starting on port " + port + " with profile: " + performanceProfile);
             if (sslContextPort != null && sslContextPort.isSslEnabled()) {
@@ -137,7 +145,8 @@ public class HttpTransport implements ServerTransport {
             } else {
                 server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(port), 2048);
             }
-            server.setExecutor(ThreadManager.newVirtualThreadPool());
+            serverExecutor = ThreadManager.newVirtualThreadPool();
+            server.setExecutor(serverExecutor);
             server.createContext("/", new HttpHandler() {
                 @Override
                 public void handle(HttpExchange exchange) throws IOException {
@@ -242,10 +251,17 @@ public class HttpTransport implements ServerTransport {
             });
 
             server.start();
-            running = true;
-        } catch (Exception e) {
-            DebugUtils.error("HttpTransport: Failed to start HTTP server on port " + port, e);
-            throw new RuntimeException("HttpTransport start failed", e);
+            state = TransportState.RUNNING;
+            } catch (Exception e) {
+                server = null;
+                if (serverExecutor != null) {
+                    serverExecutor.shutdownNow();
+                    serverExecutor = null;
+                }
+                state = TransportState.STOPPED;
+                DebugUtils.error("HttpTransport: Failed to start HTTP server on port " + port, e);
+                throw new RuntimeException("HttpTransport start failed on port " + port, e);
+            }
         }
     }
 
@@ -303,11 +319,30 @@ public class HttpTransport implements ServerTransport {
 
     @Override
     public void stop() {
-        if(server != null) {
-            server.stop(0);
-            running = false;
+        synchronized (lifecycleLock) {
+            if (state == TransportState.STOPPED || state == TransportState.NEW) {
+                state = TransportState.STOPPED;
+                closeReverseProxyService();
+                return;
+            }
+            state = TransportState.STOPPING;
+            HttpServer currentServer = this.server;
+            this.server = null;
+            if (currentServer != null) {
+                currentServer.stop(0);
+            }
+            java.util.concurrent.ExecutorService executor = this.serverExecutor;
+            this.serverExecutor = null;
+            if (executor != null) {
+                executor.shutdownNow();
+            }
+            closeReverseProxyService();
+            state = TransportState.STOPPED;
             DebugUtils.info("HTTP Transport stopped.");
         }
+    }
+
+    private void closeReverseProxyService() {
         ReverseProxyService current = this.reverseProxyService;
         if (current != null) {
             current.close();
@@ -317,7 +352,7 @@ public class HttpTransport implements ServerTransport {
 
     @Override
     public boolean isRunning() {
-        return running;
+        return state == TransportState.RUNNING;
     }
 
     private boolean isFastPathEnabled() {

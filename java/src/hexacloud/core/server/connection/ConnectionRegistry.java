@@ -186,14 +186,30 @@ public class ConnectionRegistry {
      * @return count of reclaimed connections
      */
     public int reclaimIdleConnections(long timeoutMs) {
-        if (timeoutMs <= 0) {
-            return 0;
-        }
+        return reclaimIdleConnections(timeoutMs, null);
+    }
 
+    /**
+     * Reclaims idle connections using a default timeout and optional per-protocol overrides.
+     * A timeout of zero or less disables reclamation for connections matching that timeout.
+     *
+     * @param defaultTimeoutMs maximum allowed idle time in milliseconds
+     * @param protocolTimeouts optional map of upper-case protocol name to timeout in milliseconds
+     * @return count of reclaimed connections
+     */
+    public int reclaimIdleConnections(long defaultTimeoutMs, java.util.Map<String, Long> protocolTimeouts) {
         long now = System.currentTimeMillis();
         List<String> idleIds = new ArrayList<>();
         for (ConnectionContext ctx : connections.values()) {
-            if (now - ctx.getLastActiveMs() >= timeoutMs) {
+            long timeoutMs = defaultTimeoutMs;
+            if (protocolTimeouts != null && ctx.getProtocol() != null) {
+                String protocol = ctx.getProtocol().toUpperCase(java.util.Locale.ROOT);
+                if (protocolTimeouts.containsKey(protocol)) {
+                    Long configured = protocolTimeouts.get(protocol);
+                    timeoutMs = configured != null ? configured : 0L;
+                }
+            }
+            if (timeoutMs > 0 && now - ctx.getLastActiveMs() >= timeoutMs) {
                 idleIds.add(ctx.getConnectionId());
             }
         }

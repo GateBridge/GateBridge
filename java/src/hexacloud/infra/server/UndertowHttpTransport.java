@@ -7,6 +7,7 @@ import io.undertow.server.HttpServerExchange;
 import hexacloud.core.cluster.Cluster;
 import hexacloud.core.cluster.ClusterRegistry;
 import hexacloud.core.server.ServerTransport;
+import hexacloud.core.server.TransportState;
 import hexacloud.core.server.route.RouteRegistry;
 import hexacloud.core.server.route.RouteResolution;
 import hexacloud.core.server.route.PathResolver;
@@ -34,10 +35,12 @@ import hexacloud.core.server.connection.ConnectionRegistry;
 
 public class UndertowHttpTransport implements ServerTransport {
 
-    private Undertow server;
-    private boolean running = false;
-    private ConnectionRegistry connectionRegistry;
-    private java.util.concurrent.ExecutorService virtualExecutor;
+    private final Object lifecycleLock = new Object();
+    private volatile TransportState state = TransportState.NEW;
+    private volatile Undertow server;
+    private volatile ConnectionRegistry connectionRegistry;
+    private volatile java.util.concurrent.ExecutorService virtualExecutor;
+    private volatile int httpIdleTimeoutMs = Integer.getInteger("gatebridge.http.idleTimeoutMs", 60000);
     private final HttpErrorHandler errorHandler = new DefaultHttpErrorHandler();
     private final java.util.concurrent.atomic.AtomicInteger activeRequests = new java.util.concurrent.atomic.AtomicInteger(0);
     private volatile ReverseProxyService reverseProxyService;
@@ -49,6 +52,11 @@ public class UndertowHttpTransport implements ServerTransport {
     @Override
     public void setConnectionRegistry(ConnectionRegistry registry) {
         this.connectionRegistry = registry;
+    }
+
+    @Override
+    public void setIdleTimeout(int timeoutMs) {
+        this.httpIdleTimeoutMs = timeoutMs;
     }
 
     private void rebuildFilters(List<Cluster> clusters, List<HttpFilter> customFilters) {
@@ -119,7 +127,12 @@ public class UndertowHttpTransport implements ServerTransport {
 
     @Override
     public void listen(int port, RouteRegistry registry, List<Cluster> clusters, List<HttpFilter> customFilters) {
-        try {
+        synchronized (lifecycleLock) {
+            if (state == TransportState.RUNNING || state == TransportState.STARTING) {
+                return;
+            }
+            state = TransportState.STARTING;
+            try {
             rebuildFilters(clusters, customFilters);
             io.undertow.connector.ByteBufferPool bufferPool = createByteBufferPool();
             Undertow.Builder builder = Undertow.builder()
@@ -150,6 +163,10 @@ public class UndertowHttpTransport implements ServerTransport {
                         .setSocketOption(org.xnio.Options.REUSE_ADDRESSES, true)
                         .setIoThreads(Math.max(Runtime.getRuntime().availableProcessors() / 2, 2))
                         .setWorkerThreads(Runtime.getRuntime().availableProcessors() * 2);
+            }
+
+            if (httpIdleTimeoutMs > 0) {
+                builder.setServerOption(UndertowOptions.NO_REQUEST_TIMEOUT, httpIdleTimeoutMs);
             }
 
             virtualExecutor = ThreadManager.newVirtualThreadPool();
@@ -196,10 +213,18 @@ public class UndertowHttpTransport implements ServerTransport {
 
             server = builder.build();
             server.start();
-            running = true;
+            state = TransportState.RUNNING;
             DebugUtils.info("HTTP Transport (Undertow) successfully bound and listening on port " + port);
-        } catch (Exception e) {
-            DebugUtils.error("HTTP Transport (Undertow) failed to start on port " + port, e);
+            } catch (Exception e) {
+                server = null;
+                if (virtualExecutor != null) {
+                    virtualExecutor.shutdownNow();
+                    virtualExecutor = null;
+                }
+                state = TransportState.STOPPED;
+                DebugUtils.error("HTTP Transport (Undertow) failed to start on port " + port, e);
+                throw new RuntimeException("HTTP Transport (Undertow) failed to start on port " + port, e);
+            }
         }
     }
 
@@ -236,14 +261,22 @@ public class UndertowHttpTransport implements ServerTransport {
             io.undertow.server.ServerConnection connection = exchange.getConnection();
             if (socketLifecycleEnabled && connection != null) {
                 ConnectionContext ctx = connection.getAttachment(CONNECTION_CONTEXT_KEY);
-                if (ctx == null) {
+                if (isStaleContext(ctx)) {
                     synchronized (connection) {
                         ctx = connection.getAttachment(CONNECTION_CONTEXT_KEY);
-                        if (ctx == null) {
+                        if (isStaleContext(ctx)) {
+                            final io.undertow.server.ServerConnection ownedConnection = connection;
                             String remoteAddr = exchange.getSourceAddress() != null
                                     ? exchange.getSourceAddress().toString()
                                     : "unknown";
-                            ctx = new ConnectionContextImpl(generateConnectionId(), "HTTP", remoteAddr);
+                            ctx = new ConnectionContextImpl(generateConnectionId(), "HTTP", remoteAddr, () -> {
+                                try {
+                                    if (ownedConnection.isOpen()) {
+                                        ownedConnection.close();
+                                    }
+                                } catch (Exception ignored) {
+                                }
+                            });
                             connection.putAttachment(CONNECTION_CONTEXT_KEY, ctx);
                             connectionRegistry.registerConnection(ctx);
                             ConnectionContext finalCtx = ctx;
@@ -448,6 +481,13 @@ public class UndertowHttpTransport implements ServerTransport {
         return performanceProfile != null && performanceProfile.isFastPathEnabled();
     }
 
+    private boolean isStaleContext(ConnectionContext ctx) {
+        if (ctx == null || !ctx.isAlive()) {
+            return true;
+        }
+        return connectionRegistry != null && !connectionRegistry.containsConnection(ctx.getConnectionId());
+    }
+
     private void handleError(HttpServerExchange exchange, Exception e) {
         DebugUtils.error("UndertowHttpTransport: Exception caught in pipeline: " + e.getMessage(), e);
         try {
@@ -460,14 +500,30 @@ public class UndertowHttpTransport implements ServerTransport {
 
     @Override
     public void stop() {
-        if (server != null) {
-            server.stop();
-            running = false;
-            if (virtualExecutor != null) {
-                virtualExecutor.shutdown();
+        synchronized (lifecycleLock) {
+            if (state == TransportState.STOPPED || state == TransportState.NEW) {
+                state = TransportState.STOPPED;
+                closeReverseProxyService();
+                return;
             }
+            state = TransportState.STOPPING;
+            Undertow currentServer = this.server;
+            this.server = null;
+            if (currentServer != null) {
+                currentServer.stop();
+            }
+            java.util.concurrent.ExecutorService executor = this.virtualExecutor;
+            this.virtualExecutor = null;
+            if (executor != null) {
+                executor.shutdownNow();
+            }
+            closeReverseProxyService();
+            state = TransportState.STOPPED;
             DebugUtils.info("HTTP Transport (Undertow) stopped.");
         }
+    }
+
+    private void closeReverseProxyService() {
         ReverseProxyService current = this.reverseProxyService;
         if (current != null) {
             current.close();
@@ -477,7 +533,7 @@ public class UndertowHttpTransport implements ServerTransport {
 
     @Override
     public boolean isRunning() {
-        return running;
+        return state == TransportState.RUNNING;
     }
 
     private static final ThreadLocal<FastPrintWriter> FAST_WRITER = ThreadLocal.withInitial(FastPrintWriter::new);

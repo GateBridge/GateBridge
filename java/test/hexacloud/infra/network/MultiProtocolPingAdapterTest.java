@@ -83,6 +83,32 @@ public class MultiProtocolPingAdapterTest {
         assertEquals(NodeStatus.OFFLINE, grpcFuture.get().status());
     }
 
+    @Test
+    public void testInvalidHostReturnsOfflineFutureInsteadOfThrowingSynchronously() throws Exception {
+        ServerNode httpNode = new ServerNode("bad-http", "http://bad host", 8080, NodeStatus.ONLINE, false);
+        PingResult httpResult = adapter.fetchPingAsync("test-cluster", httpNode).get();
+        assertEquals(NodeStatus.OFFLINE, httpResult.status());
+
+        ServerNode wsNode = new ServerNode("bad-ws", "http://[::1", 8080, NodeStatus.ONLINE, false,
+                PingProtocol.WEBSOCKET, "/", null, null);
+        PingResult wsResult = adapter.fetchPingAsync("test-cluster", wsNode).get();
+        assertEquals(NodeStatus.OFFLINE, wsResult.status());
+    }
+
+    @Test
+    public void testCloseReleasesResourcesAndAdapterRemainsUsable() throws Exception {
+        adapter.close();
+        HttpServer server = startHttpServer("OK");
+        try {
+            ServerNode node = new ServerNode("http://127.0.0.1", server.getAddress().getPort(), NodeStatus.OFFLINE, false);
+            PingResult result = adapter.fetchPingAsync("test-cluster", node).get();
+            assertEquals(NodeStatus.ONLINE, result.status());
+        } finally {
+            server.stop(0);
+            adapter.close();
+        }
+    }
+
     private HttpServer startHttpServer(String responseBody) throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {

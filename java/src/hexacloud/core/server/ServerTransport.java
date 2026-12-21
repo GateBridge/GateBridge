@@ -12,4 +12,5 @@ public interface ServerTransport {
     boolean isRunning();
     default void setPerformanceProfile(PerformanceProfile profile) {}
     default void setConnectionRegistry(ConnectionRegistry registry) {}
+    default void setIdleTimeout(int timeoutMs) {}
 }

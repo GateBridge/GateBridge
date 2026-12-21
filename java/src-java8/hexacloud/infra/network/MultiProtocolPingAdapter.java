@@ -17,8 +17,35 @@ import hexacloud.core.config.ClusterConfig;
 public class MultiProtocolPingAdapter implements PingClientPort {
 
     private static final java.util.concurrent.ConcurrentHashMap<String, java.util.regex.Pattern> PATTERN_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile java.util.concurrent.ExecutorService executor;
 
     public MultiProtocolPingAdapter() {
+    }
+
+    private java.util.concurrent.ExecutorService executor() {
+        java.util.concurrent.ExecutorService current = executor;
+        if (current == null) {
+            synchronized (this) {
+                current = executor;
+                if (current == null) {
+                    current = ThreadManager.newVirtualThreadPool();
+                    executor = current;
+                }
+            }
+        }
+        return current;
+    }
+
+    @Override
+    public void close() {
+        java.util.concurrent.ExecutorService current;
+        synchronized (this) {
+            current = this.executor;
+            this.executor = null;
+        }
+        if (current != null) {
+            current.shutdownNow();
+        }
     }
 
     @Override
@@ -81,7 +108,7 @@ public class MultiProtocolPingAdapter implements PingClientPort {
 
     private CompletableFuture<PingResult> fetchHttpPingAsync(String clusterName, ServerNode node, String uriStr) {
         return CompletableFuture.supplyAsync(() -> {
-            long startTime = System.currentTimeMillis();
+            long startTime = System.nanoTime();
             try {
                 java.net.URL url = new java.net.URL(uriStr);
                 java.net.HttpURLConnection conn = (java.net.HttpURLConnection) url.openConnection();
@@ -94,7 +121,7 @@ public class MultiProtocolPingAdapter implements PingClientPort {
                 }
                 
                 int code = conn.getResponseCode();
-                long latency = System.currentTimeMillis() - startTime;
+                long latency = (System.nanoTime() - startTime) / 1_000_000L;
                 node.setLatencyMs((int) latency);
                 
                 if (code >= 200 && code < 300) {
@@ -143,12 +170,12 @@ public class MultiProtocolPingAdapter implements PingClientPort {
                 DebugUtils.error(clusterName, node.getFullHost(), "HTTP connection failed for host: " + node.getFullHost(), e);
                 return new PingResult(NodeStatus.OFFLINE, false);
             }
-        }, ThreadManager.newVirtualThreadPool());
+        }, executor());
     }
 
     private CompletableFuture<PingResult> fetchWsPingAsync(String clusterName, ServerNode node, String uriStr) {
         return CompletableFuture.supplyAsync(() -> {
-            long startTime = System.currentTimeMillis();
+            long startTime = System.nanoTime();
             String hostPart = node.getHostWithoutProtocol();
             if (hostPart.contains("/")) {
                 hostPart = hostPart.substring(0, hostPart.indexOf("/"));
@@ -172,7 +199,7 @@ public class MultiProtocolPingAdapter implements PingClientPort {
                 java.io.InputStream in = socket.getInputStream();
                 java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(in, java.nio.charset.StandardCharsets.US_ASCII));
                 String statusLine = reader.readLine();
-                long latency = System.currentTimeMillis() - startTime;
+                long latency = (System.nanoTime() - startTime) / 1_000_000L;
                 node.setLatencyMs((int) latency);
                 
                 if (statusLine != null && statusLine.contains("101")) {
@@ -186,19 +213,19 @@ public class MultiProtocolPingAdapter implements PingClientPort {
                 DebugUtils.error(clusterName, node.getFullHost(), "WS connection failed for host: " + node.getFullHost(), e);
                 return new PingResult(NodeStatus.OFFLINE, false);
             }
-        }, ThreadManager.newVirtualThreadPool());
+        }, executor());
     }
 
     private CompletableFuture<PingResult> fetchTcpPingAsync(String clusterName, ServerNode node, String uriStr) {
         return CompletableFuture.supplyAsync(() -> {
-            long startTime = System.currentTimeMillis();
+            long startTime = System.nanoTime();
             String hostPart = node.getHostWithoutProtocol();
             if (hostPart.contains("/")) {
                 hostPart = hostPart.substring(0, hostPart.indexOf("/"));
             }
             try (java.net.Socket socket = new java.net.Socket()) {
                 socket.connect(new java.net.InetSocketAddress(hostPart, node.port()), (int) ClusterConfig.HTTP_CONNECT_TIMEOUT.toMillis());
-                long latency = System.currentTimeMillis() - startTime;
+                long latency = (System.nanoTime() - startTime) / 1_000_000L;
                 setNode(node, (int) latency, "TCP");
                 return new PingResult(NodeStatus.ONLINE, false);
             } catch (Exception e) {
@@ -206,12 +233,12 @@ public class MultiProtocolPingAdapter implements PingClientPort {
                 DebugUtils.error(clusterName, node.getFullHost(), "TCP connection failed for host: " + node.getFullHost(), e);
                 return new PingResult(NodeStatus.OFFLINE, false);
             }
-        }, ThreadManager.newVirtualThreadPool());
+        }, executor());
     }
 
     private CompletableFuture<PingResult> fetchUdpPingAsync(String clusterName, ServerNode node, String uriStr) {
         return CompletableFuture.supplyAsync(() -> {
-            long startTime = System.currentTimeMillis();
+            long startTime = System.nanoTime();
             String hostPart = node.getHostWithoutProtocol();
             if (hostPart.contains("/")) {
                 hostPart = hostPart.substring(0, hostPart.indexOf("/"));
@@ -222,7 +249,7 @@ public class MultiProtocolPingAdapter implements PingClientPort {
                 byte[] buf = new byte[1];
                 java.net.DatagramPacket packet = new java.net.DatagramPacket(buf, buf.length, address, node.port());
                 socket.send(packet);
-                long latency = System.currentTimeMillis() - startTime;
+                long latency = (System.nanoTime() - startTime) / 1_000_000L;
                 setNode(node, (int) latency, "UDP");
                 return new PingResult(NodeStatus.ONLINE, false);
             } catch (Exception e) {
@@ -230,19 +257,19 @@ public class MultiProtocolPingAdapter implements PingClientPort {
                 DebugUtils.error(clusterName, node.getFullHost(), "UDP connection failed for host: " + node.getFullHost(), e);
                 return new PingResult(NodeStatus.OFFLINE, false);
             }
-        }, ThreadManager.newVirtualThreadPool());
+        }, executor());
     }
 
     private CompletableFuture<PingResult> fetchGrpcPingAsync(String clusterName, ServerNode node, String uriStr) {
         return CompletableFuture.supplyAsync(() -> {
-            long startTime = System.currentTimeMillis();
+            long startTime = System.nanoTime();
             String hostPart = node.getHostWithoutProtocol();
             if (hostPart.contains("/")) {
                 hostPart = hostPart.substring(0, hostPart.indexOf("/"));
             }
             try (java.net.Socket socket = new java.net.Socket()) {
                 socket.connect(new java.net.InetSocketAddress(hostPart, node.port()), (int) ClusterConfig.HTTP_CONNECT_TIMEOUT.toMillis());
-                long latency = System.currentTimeMillis() - startTime;
+                long latency = (System.nanoTime() - startTime) / 1_000_000L;
                 setNode(node, (int) latency, "gRPC");
                 return new PingResult(NodeStatus.ONLINE, false);
             } catch (Exception e) {
@@ -250,7 +277,7 @@ public class MultiProtocolPingAdapter implements PingClientPort {
                 DebugUtils.error(clusterName, node.getFullHost(), "gRPC connection failed for host: " + node.getFullHost(), e);
                 return new PingResult(NodeStatus.OFFLINE, false);
             }
-        }, ThreadManager.newVirtualThreadPool());
+        }, executor());
     }
 
     private String extractJsonField(String json, String field) {

@@ -6,13 +6,16 @@ import java.io.InputStreamReader;
 import java.io.PrintWriter;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.function.BiConsumer;
 import java.util.List;
 import hexacloud.core.server.filter.HttpFilter;
 
 import hexacloud.core.server.ServerTransport;
+import hexacloud.core.server.TransportState;
 import hexacloud.core.server.connection.ConnectionContext;
 import hexacloud.core.server.connection.ConnectionContextImpl;
 import hexacloud.core.server.connection.ConnectionRegistry;
@@ -26,11 +29,12 @@ import hexacloud.core.utils.concurrent.ThreadManager;
  */
 public class TelnetTransport implements ServerTransport {
 
-    private boolean clusterActive = true;
-    private ServerSocket serverSocket;
-    private boolean running = false;
-    private ConnectionRegistry connectionRegistry;
-    private final ExecutorService threadPool = ThreadManager.newVirtualThreadPool();
+    private final Object lifecycleLock = new Object();
+    private volatile TransportState state = TransportState.NEW;
+    private volatile ServerSocket serverSocket;
+    private volatile ConnectionRegistry connectionRegistry;
+    private volatile ExecutorService threadPool;
+    private final Set<Socket> activeSockets = ConcurrentHashMap.newKeySet();
 
     @Override
     public void setConnectionRegistry(ConnectionRegistry registry) {
@@ -39,25 +43,65 @@ public class TelnetTransport implements ServerTransport {
 
     @Override
     public void listen(int port, RouteRegistry registry, java.util.List<hexacloud.core.cluster.Cluster> clusters, List<HttpFilter> customFilters) {
-        hexacloud.core.cluster.Cluster defaultCluster = clusters != null && !clusters.isEmpty() ? clusters.get(0) : null;
-        new Thread(() -> serverListen(port, registry, defaultCluster), "TelnetServer-Listener-" + port).start();
+        synchronized (lifecycleLock) {
+            if (state == TransportState.RUNNING || state == TransportState.STARTING) {
+                return;
+            }
+            state = TransportState.STARTING;
+            DebugUtils.info("Telnet Transport starting to listen on port " + port);
+            hexacloud.core.cluster.Cluster defaultCluster = clusters != null && !clusters.isEmpty() ? clusters.get(0) : null;
+            try {
+                int backlog = Integer.getInteger("gatebridge.socket.backlog", 1024);
+                ServerSocket bound = new ServerSocket(port, backlog);
+                this.serverSocket = bound;
+                this.threadPool = ThreadManager.newVirtualThreadPool();
+                state = TransportState.RUNNING;
+                Thread listener = new Thread(() -> serverListen(bound, port, registry, defaultCluster),
+                        "TelnetServer-Listener-" + port);
+                listener.setDaemon(true);
+                listener.start();
+                DebugUtils.info("Telnet Transport successfully bound and listening on port " + port);
+            } catch (IOException ex) {
+                this.serverSocket = null;
+                if (this.threadPool != null) {
+                    this.threadPool.shutdownNow();
+                    this.threadPool = null;
+                }
+                state = TransportState.STOPPED;
+                DebugUtils.error("Telnet Transport failed to open port " + port, ex);
+                throw new RuntimeException("Telnet Transport failed to bind on port " + port, ex);
+            }
+        }
     }
 
-    private void serverListen(int port, RouteRegistry registry, hexacloud.core.cluster.Cluster cluster) {
-        DebugUtils.info("Telnet Transport starting to listen on port " + port);
+    private void serverListen(ServerSocket serverSocket, int port, RouteRegistry registry, hexacloud.core.cluster.Cluster cluster) {
+        ExecutorService pool = this.threadPool;
         try {
-            int backlog = Integer.getInteger("gatebridge.socket.backlog", 1024);
-            serverSocket = new ServerSocket(port, backlog);
-            running = true;
-            DebugUtils.info("Telnet Transport successfully bound and listening on port " + port);
-            while(clusterActive) {
-                Socket socket = serverSocket.accept();
-                DebugUtils.info("Telnet Transport accepted new connection from " + socket.getRemoteSocketAddress());
-                threadPool.execute(() -> conn(socket, registry, cluster));
+            while (state == TransportState.RUNNING && !serverSocket.isClosed()) {
+                try {
+                    Socket socket = serverSocket.accept();
+                    activeSockets.add(socket);
+                    DebugUtils.info("Telnet Transport accepted new connection from " + socket.getRemoteSocketAddress());
+                    pool.execute(() -> conn(socket, registry, cluster));
+                } catch (IOException ex) {
+                    if (state == TransportState.RUNNING && !serverSocket.isClosed()) {
+                        DebugUtils.error("Telnet Transport failed to accept connection on port " + port, ex);
+                    } else {
+                        break;
+                    }
+                }
             }
-        } catch(IOException ex) {
-            if (clusterActive) {
-                DebugUtils.error("Telnet Transport failed to open port " + port, ex);
+        } finally {
+            synchronized (lifecycleLock) {
+                if (state == TransportState.RUNNING && this.serverSocket == serverSocket) {
+                    state = TransportState.STOPPED;
+                }
+            }
+            if (serverSocket != null && !serverSocket.isClosed()) {
+                try {
+                    serverSocket.close();
+                } catch (IOException ignored) {
+                }
             }
         }
     }
@@ -154,7 +198,7 @@ public class TelnetTransport implements ServerTransport {
             DebugUtils.info("Telnet: Executing route handler for command '" + command + "' with args '" + args + "'");
             handler.accept(args, out);
             DebugUtils.info("Telnet: Successfully completed request handler for command '" + command + "'");
-            
+
         } catch(Exception ex) {
             if (connectionRegistry != null && ctx != null) {
                 connectionRegistry.notifyError(ctx, ex);
@@ -164,6 +208,7 @@ public class TelnetTransport implements ServerTransport {
             if (connectionRegistry != null && ctx != null) {
                 connectionRegistry.unregisterConnection(ctx);
             }
+            activeSockets.remove(socket);
             try {
                 socket.close();
             } catch(IOException ex) {
@@ -174,21 +219,40 @@ public class TelnetTransport implements ServerTransport {
 
     @Override
     public void stop() {
-        clusterActive = false;
-        running = false;
-        if (serverSocket != null && !serverSocket.isClosed()) {
-            try {
-                serverSocket.close();
-            } catch (IOException e) {
-                DebugUtils.error("Error closing Telnet server socket", e);
+        synchronized (lifecycleLock) {
+            if (state == TransportState.STOPPED || state == TransportState.NEW) {
+                state = TransportState.STOPPED;
+                return;
             }
+            state = TransportState.STOPPING;
+            ServerSocket currentServer = this.serverSocket;
+            this.serverSocket = null;
+            if (currentServer != null && !currentServer.isClosed()) {
+                try {
+                    currentServer.close();
+                } catch (IOException e) {
+                    DebugUtils.error("Error closing Telnet server socket", e);
+                }
+            }
+            for (Socket socket : activeSockets) {
+                try {
+                    socket.close();
+                } catch (IOException ignored) {
+                }
+            }
+            activeSockets.clear();
+            ExecutorService pool = this.threadPool;
+            this.threadPool = null;
+            if (pool != null) {
+                pool.shutdownNow();
+            }
+            state = TransportState.STOPPED;
+            DebugUtils.info("Telnet Transport stopped.");
         }
-        threadPool.shutdownNow();
-        DebugUtils.info("Telnet Transport stopped.");
     }
 
     @Override
     public boolean isRunning() {
-        return running;
+        return state == TransportState.RUNNING;
     }
 }
