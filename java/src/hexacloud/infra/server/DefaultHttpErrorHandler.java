@@ -7,6 +7,9 @@ public class DefaultHttpErrorHandler implements HttpErrorHandler {
 
     @Override
     public void handleException(HttpResponse res, Exception ex) {
+        if (res.isCommitted()) {
+            return;
+        }
         res.setStatus(502);
         res.setContentType("text/plain");
         try (PrintWriter out = res.getWriter()) {
@@ -16,6 +19,9 @@ public class DefaultHttpErrorHandler implements HttpErrorHandler {
 
     @Override
     public void handleStatus(HttpResponse res, int statusCode, String message) {
+        if (res.isCommitted()) {
+            return;
+        }
         res.setStatus(statusCode);
         res.setContentType("text/plain");
         try (PrintWriter out = res.getWriter()) {

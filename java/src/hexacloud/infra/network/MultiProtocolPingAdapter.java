@@ -23,17 +23,41 @@ import hexacloud.core.config.ClusterConfig;
  */
 public class MultiProtocolPingAdapter implements PingClientPort {
 
-    private final HttpClient client;
-    private final ExecutorService executor;
+    private volatile HttpClient client;
+    private volatile ExecutorService executor;
     private static final java.util.concurrent.ConcurrentHashMap<String, java.util.regex.Pattern> PATTERN_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
 
-    public MultiProtocolPingAdapter() {
-        this.executor = ThreadManager.newVirtualThreadPool();
-        this.client = HttpClient.newBuilder()
-            .connectTimeout(ClusterConfig.HTTP_CONNECT_TIMEOUT)
-            .version(ClusterConfig.HTTP_VERSION.resolveHttpVersion(ClusterConfig.HTTP_VERSION))
-            .executor(this.executor)
-            .build();
+    private ExecutorService executor() {
+        ExecutorService current = executor;
+        if (current == null) {
+            synchronized (this) {
+                current = executor;
+                if (current == null) {
+                    current = ThreadManager.newVirtualThreadPool();
+                    executor = current;
+                }
+            }
+        }
+        return current;
+    }
+
+    private HttpClient client() {
+        HttpClient current = client;
+        if (current == null) {
+            synchronized (this) {
+                current = client;
+                if (current == null) {
+                    hexacloud.core.utils.network.HttpClientPoolConfig.prepareClient();
+                    current = HttpClient.newBuilder()
+                        .connectTimeout(ClusterConfig.HTTP_CONNECT_TIMEOUT)
+                        .version(ClusterConfig.HTTP_VERSION.resolveHttpVersion(ClusterConfig.HTTP_VERSION))
+                        .executor(executor())
+                        .build();
+                    client = current;
+                }
+            }
+        }
+        return current;
     }
 
     @Override
@@ -100,7 +124,7 @@ public class MultiProtocolPingAdapter implements PingClientPort {
         }
 
         long startTime = System.currentTimeMillis();
-        return client.sendAsync(reqBuilder.build(), HttpResponse.BodyHandlers.ofString())
+        return client().sendAsync(reqBuilder.build(), HttpResponse.BodyHandlers.ofString())
             .thenApply(res -> {
                 synchronized (node) {
                     long latency = System.currentTimeMillis() - startTime;
@@ -154,7 +178,7 @@ public class MultiProtocolPingAdapter implements PingClientPort {
         long startTime = System.currentTimeMillis();
         CompletableFuture<PingResult> future = new CompletableFuture<>();
 
-        client.newWebSocketBuilder()
+        client().newWebSocketBuilder()
             .connectTimeout(ClusterConfig.HTTP_CONNECT_TIMEOUT)
             .buildAsync(URI.create(uriStr), new WebSocket.Listener() {
                 private final StringBuilder payload = new StringBuilder();
@@ -246,7 +270,7 @@ public class MultiProtocolPingAdapter implements PingClientPort {
                 DebugUtils.error(clusterName, node.getFullHost(), "TCP connection failed for host: " + node.getFullHost(), e);
                 return new PingResult(NodeStatus.OFFLINE, false);
             }
-        }, this.executor);
+        }, executor());
     }
 
     private CompletableFuture<PingResult> fetchUdpPingAsync(String clusterName, ServerNode node, String uriStr) {
@@ -270,7 +294,7 @@ public class MultiProtocolPingAdapter implements PingClientPort {
                 DebugUtils.error(clusterName, node.getFullHost(), "UDP connection failed for host: " + node.getFullHost(), e);
                 return new PingResult(NodeStatus.OFFLINE, false);
             }
-        }, this.executor);
+        }, executor());
     }
 
     private CompletableFuture<PingResult> fetchGrpcPingAsync(String clusterName, ServerNode node, String uriStr) {
@@ -290,7 +314,7 @@ public class MultiProtocolPingAdapter implements PingClientPort {
                 DebugUtils.error(clusterName, node.getFullHost(), "gRPC connection failed for host: " + node.getFullHost(), e);
                 return new PingResult(NodeStatus.OFFLINE, false);
             }
-        }, this.executor);
+        }, executor());
     }
 
     private String extractJsonField(String json, String field) {

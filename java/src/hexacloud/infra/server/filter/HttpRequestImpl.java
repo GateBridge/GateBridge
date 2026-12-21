@@ -39,6 +39,9 @@ public class HttpRequestImpl implements HttpRequest {
     @Override public Object getAttribute(String key) {
         return attributes == null ? null : attributes.get(key);
     }
+    @Override public String getScheme() {
+        return exchange instanceof com.sun.net.httpserver.HttpsExchange ? "https" : "http";
+    }
     @Override public java.io.InputStream getBody() throws Exception {
         return exchange.getRequestBody();
     }

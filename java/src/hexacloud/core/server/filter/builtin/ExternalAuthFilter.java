@@ -33,9 +33,24 @@ public class ExternalAuthFilter implements HttpFilter {
 
     private static final int DEFAULT_TIMEOUT_MS = 3000;
 
-    private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofMillis(DEFAULT_TIMEOUT_MS))
-            .build();
+    private static volatile HttpClient httpClient;
+
+    private static HttpClient httpClient() {
+        HttpClient current = httpClient;
+        if (current == null) {
+            synchronized (ExternalAuthFilter.class) {
+                current = httpClient;
+                if (current == null) {
+                    hexacloud.core.utils.network.HttpClientPoolConfig.prepareClient();
+                    current = HttpClient.newBuilder()
+                            .connectTimeout(Duration.ofMillis(DEFAULT_TIMEOUT_MS))
+                            .build();
+                    httpClient = current;
+                }
+            }
+        }
+        return current;
+    }
 
     private final String authServiceUrl;
     private final int timeoutMs;
@@ -71,7 +86,7 @@ public class ExternalAuthFilter implements HttpFilter {
 
         int statusCode;
         try {
-            HttpResponse<Void> authResponse = HTTP_CLIENT.send(
+            HttpResponse<Void> authResponse = httpClient().send(
                     authRequest.build(),
                     HttpResponse.BodyHandlers.discarding()
             );

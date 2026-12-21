@@ -511,6 +511,9 @@ public class LocalGatewayAdapter implements GatewayBuilderPort, RunningGatewayPo
     public LocalGatewayAdapter performanceProfile(hexacloud.core.server.PerformanceProfile profile) {
         if (profile != null) {
             this.performanceProfile = profile;
+            // Apply early: the JDK reads the connection pool size property once,
+            // when the first HttpClient is created (possibly before listen()).
+            hexacloud.core.utils.network.HttpClientPoolConfig.applyProfile(profile);
             if (this.serverManager != null) {
                 this.serverManager.setPerformanceProfile(profile);
             }

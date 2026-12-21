@@ -40,7 +40,7 @@ public class UndertowHttpTransport implements ServerTransport {
     private java.util.concurrent.ExecutorService virtualExecutor;
     private final HttpErrorHandler errorHandler = new DefaultHttpErrorHandler();
     private final java.util.concurrent.atomic.AtomicInteger activeRequests = new java.util.concurrent.atomic.AtomicInteger(0);
-    private final ReverseProxyService reverseProxyService = new ReverseProxyService(new hexacloud.core.utils.network.JdkHttpProxyClient(), errorHandler);
+    private volatile ReverseProxyService reverseProxyService;
 
     private hexacloud.core.server.PerformanceProfile performanceProfile = hexacloud.core.server.PerformanceProfile.STANDARD;
     private final List<HttpFilter> activeFilters = new CopyOnWriteArrayList<>();
@@ -85,8 +85,28 @@ public class UndertowHttpTransport implements ServerTransport {
     public void setPerformanceProfile(hexacloud.core.server.PerformanceProfile profile) {
         if (profile != null) {
             this.performanceProfile = profile;
-            this.reverseProxyService.setPerformanceProfile(profile);
+            hexacloud.core.utils.network.HttpClientPoolConfig.applyProfile(profile);
+            ReverseProxyService current = this.reverseProxyService;
+            if (current != null) {
+                current.setPerformanceProfile(profile);
+            }
         }
+    }
+
+    private ReverseProxyService reverseProxyService() {
+        ReverseProxyService current = this.reverseProxyService;
+        if (current == null) {
+            synchronized (this) {
+                current = this.reverseProxyService;
+                if (current == null) {
+                    hexacloud.core.utils.network.HttpClientPoolConfig.applyProfile(this.performanceProfile);
+                    current = new ReverseProxyService(new hexacloud.core.utils.network.JdkHttpProxyClient(), errorHandler);
+                    current.setPerformanceProfile(this.performanceProfile);
+                    this.reverseProxyService = current;
+                }
+            }
+        }
+        return current;
     }
 
     public hexacloud.core.server.PerformanceProfile getPerformanceProfile() {
@@ -384,7 +404,7 @@ public class UndertowHttpTransport implements ServerTransport {
                 }
             }
 
-            reverseProxyService.proxyRequest(r, s, targetCluster, resolution.targetSubpath(), targetCluster.getTimeoutMs(), resolution.matchedRouteRule());
+            reverseProxyService().proxyRequest(r, s, targetCluster, resolution.targetSubpath(), targetCluster.getTimeoutMs(), resolution.matchedRouteRule());
 
         } else if (resolution.isLocal()) {
             if (allowLegacySinglePortAdmin || !registry.isRouteAdmin(resolution.localRouteName()) || registry.isRoutePublic(resolution.localRouteName())) {
@@ -447,6 +467,11 @@ public class UndertowHttpTransport implements ServerTransport {
                 virtualExecutor.shutdown();
             }
             DebugUtils.info("HTTP Transport (Undertow) stopped.");
+        }
+        ReverseProxyService current = this.reverseProxyService;
+        if (current != null) {
+            current.close();
+            this.reverseProxyService = null;
         }
     }
 

@@ -46,7 +46,7 @@ public class HttpTransport implements ServerTransport {
     private boolean running = false;
     private ConnectionRegistry connectionRegistry;
     private final HttpErrorHandler errorHandler = new DefaultHttpErrorHandler();
-    private final ReverseProxyService reverseProxyService = new ReverseProxyService(new hexacloud.core.utils.network.JdkHttpProxyClient(), errorHandler);
+    private volatile ReverseProxyService reverseProxyService;
 
     private hexacloud.core.server.PerformanceProfile performanceProfile = hexacloud.core.server.PerformanceProfile.STANDARD;
 
@@ -91,8 +91,28 @@ public class HttpTransport implements ServerTransport {
     public void setPerformanceProfile(hexacloud.core.server.PerformanceProfile profile) {
         if (profile != null) {
             this.performanceProfile = profile;
-            this.reverseProxyService.setPerformanceProfile(profile);
+            hexacloud.core.utils.network.HttpClientPoolConfig.applyProfile(profile);
+            ReverseProxyService current = this.reverseProxyService;
+            if (current != null) {
+                current.setPerformanceProfile(profile);
+            }
         }
+    }
+
+    private ReverseProxyService reverseProxyService() {
+        ReverseProxyService current = this.reverseProxyService;
+        if (current == null) {
+            synchronized (this) {
+                current = this.reverseProxyService;
+                if (current == null) {
+                    hexacloud.core.utils.network.HttpClientPoolConfig.applyProfile(this.performanceProfile);
+                    current = new ReverseProxyService(new hexacloud.core.utils.network.JdkHttpProxyClient(), errorHandler);
+                    current.setPerformanceProfile(this.performanceProfile);
+                    this.reverseProxyService = current;
+                }
+            }
+        }
+        return current;
     }
 
     public hexacloud.core.server.PerformanceProfile getPerformanceProfile() {
@@ -184,10 +204,12 @@ public class HttpTransport implements ServerTransport {
 
                                 if ("OPTIONS".equalsIgnoreCase(req.getMethod())) {
                                     res.setStatus(204);
+                                    res.finish();
                                     return;
                                 }
 
                                 executeRoute(req, res, resolution, registry);
+                                res.finish();
                                 return;
                             }
 
@@ -201,12 +223,14 @@ public class HttpTransport implements ServerTransport {
 
                             HttpFilterChainImpl chain = new HttpFilterChainImpl(activeFilters, routeHandler);
                             chain.doFilter(req, res);
+                            res.finish();
 
                         } catch (Exception e) {
                             DebugUtils.error("HttpTransport: Exception caught in filter chain pipeline: " + e.getMessage(), e);
                             try {
                                 HttpResponseImpl res = new HttpResponseImpl(exchange);
                                 errorHandler.handleException(res, e);
+                                res.finish();
                             } catch (Exception ignored) {}
                         }
                     } finally {
@@ -252,7 +276,7 @@ public class HttpTransport implements ServerTransport {
                 return;
             }
 
-            reverseProxyService.proxyRequest(r, s, targetCluster, resolution.targetSubpath(), targetCluster.getTimeoutMs(), resolution.matchedRouteRule());
+            reverseProxyService().proxyRequest(r, s, targetCluster, resolution.targetSubpath(), targetCluster.getTimeoutMs(), resolution.matchedRouteRule());
 
         } else if (resolution.isLocal()) {
             boolean allowLegacySinglePortAdmin = Boolean.getBoolean("gatebridge.admin.legacy.singleport");
@@ -283,6 +307,11 @@ public class HttpTransport implements ServerTransport {
             server.stop(0);
             running = false;
             DebugUtils.info("HTTP Transport stopped.");
+        }
+        ReverseProxyService current = this.reverseProxyService;
+        if (current != null) {
+            current.close();
+            this.reverseProxyService = null;
         }
     }
 

@@ -64,6 +64,14 @@ public class UndertowHttpResponseImpl implements HttpResponse {
     }
 
     @Override
+    public void addHeader(String name, String value) {
+        HttpString key = getHttpString(name);
+        if (key != null) {
+            exchange.getResponseHeaders().add(key, value);
+        }
+    }
+
+    @Override
     public void setStatus(int statusCode) {
         exchange.setStatusCode(statusCode);
         statusSet = true;

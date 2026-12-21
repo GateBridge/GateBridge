@@ -15,4 +15,11 @@ public interface HttpRequest {
     void setAttribute(String key, Object value);
     Object getAttribute(String key);
     java.io.InputStream getBody() throws Exception;
+
+    /**
+     * Scheme the client used to reach this listener ("http" or "https").
+     */
+    default String getScheme() {
+        return "http";
+    }
 }

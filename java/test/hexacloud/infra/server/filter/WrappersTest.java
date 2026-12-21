@@ -57,6 +57,8 @@ public class WrappersTest {
 
         when(exchange.getResponseHeaders()).thenReturn(responseHeaders);
         when(exchange.getResponseBody()).thenReturn(responseBody);
+        when(exchange.getResponseCode()).thenReturn(-1);
+        when(exchange.getRequestMethod()).thenReturn("GET");
 
         HttpResponseImpl response = new HttpResponseImpl(exchange);
 
@@ -64,17 +66,21 @@ public class WrappersTest {
 
         response.setHeader("X-Custom-Header", "Value");
         assertEquals("Value", responseHeaders.getFirst("X-Custom-Header"));
+        response.addHeader("X-Custom-Header", "Second");
+        assertEquals("Value", responseHeaders.getFirst("X-Custom-Header"));
+        assertEquals(2, responseHeaders.get("X-Custom-Header").size());
 
         response.setContentType("application/json");
         assertEquals("application/json", responseHeaders.getFirst("Content-Type"));
 
         response.setStatus(200);
-        assertTrue(response.isCommitted());
-        verify(exchange).sendResponseHeaders(200, 0);
+        assertFalse(response.isCommitted());
+        verify(exchange, never()).sendResponseHeaders(anyInt(), anyLong());
 
         PrintWriter writer = response.getWriter();
         assertNotNull(writer);
         assertTrue(response.isCommitted());
+        verify(exchange).sendResponseHeaders(200, 0);
 
         writer.println("hello world");
         // Due to BufferedWriter without auto-flush, responseBody is buffered until flushed

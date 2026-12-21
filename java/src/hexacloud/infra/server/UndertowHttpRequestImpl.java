@@ -100,6 +100,12 @@ public class UndertowHttpRequestImpl implements HttpRequest {
     }
 
     @Override
+    public String getScheme() {
+        String scheme = exchange.getRequestScheme();
+        return scheme != null ? scheme : "http";
+    }
+
+    @Override
     public java.io.InputStream getBody() throws Exception {
         if (exchange.isBlocking()) {
             return exchange.getInputStream();

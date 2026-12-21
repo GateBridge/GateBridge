@@ -4,8 +4,12 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Java 8-compatible implementation of {@link HttpProxyClient}.
@@ -17,40 +21,37 @@ import java.util.Map;
 public class JdkHttpProxyClient implements HttpProxyClient {
 
     private static final int DEFAULT_CONNECT_TIMEOUT_MS = 5000;
+    private static final Set<String> HOP_BY_HOP_HEADERS = new HashSet<>(Arrays.asList(
+            "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+            "te", "trailer", "transfer-encoding", "upgrade", "proxy-connection"));
 
     @Override
     public ProxyResponse execute(String targetUrl, String method, Map<String, List<String>> headers, InputStream body, int timeoutMs) throws Exception {
-        boolean hasBody = false;
+        long contentLength = -1;
+        boolean hasTransferEncoding = false;
+        String contentType = null;
         if (headers != null) {
-            List<String> contentLengths = headers.get("Content-Length");
-            if (contentLengths == null || contentLengths.isEmpty()) {
-                for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
-                    if ("Content-Length".equalsIgnoreCase(entry.getKey())) {
-                        contentLengths = entry.getValue();
-                        break;
-                    }
+            for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+                String key = entry.getKey();
+                if (key == null || entry.getValue() == null || entry.getValue().isEmpty()) {
+                    continue;
                 }
-            }
-            if (contentLengths != null && !contentLengths.isEmpty()) {
-                try {
-                    long len = Long.parseLong(contentLengths.get(0).trim());
-                    hasBody = len > 0;
-                } catch (Exception ignored) {}
-            } else {
-                List<String> transferEncodings = headers.get("Transfer-Encoding");
-                if (transferEncodings == null || transferEncodings.isEmpty()) {
-                    for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
-                        if ("Transfer-Encoding".equalsIgnoreCase(entry.getKey())) {
-                            transferEncodings = entry.getValue();
-                            break;
+                if ("Content-Length".equalsIgnoreCase(key)) {
+                    try {
+                        long parsed = Long.parseLong(entry.getValue().get(0).trim());
+                        if (parsed >= 0) {
+                            contentLength = parsed;
                         }
+                    } catch (Exception ignored) {
                     }
-                }
-                if (transferEncodings != null && !transferEncodings.isEmpty()) {
-                    hasBody = true;
+                } else if ("Transfer-Encoding".equalsIgnoreCase(key)) {
+                    hasTransferEncoding = true;
+                } else if ("Content-Type".equalsIgnoreCase(key)) {
+                    contentType = entry.getValue().get(0);
                 }
             }
         }
+        boolean hasBody = contentLength > 0 || hasTransferEncoding;
         if (!hasBody) {
             hasBody = "POST".equalsIgnoreCase(method) || "PUT".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method);
         }
@@ -66,25 +67,37 @@ public class JdkHttpProxyClient implements HttpProxyClient {
             conn.setDoOutput(hasBody && body != null);
             conn.setInstanceFollowRedirects(false);
 
+            if (hasBody && body != null) {
+                if (contentLength > 0) {
+                    conn.setFixedLengthStreamingMode(contentLength);
+                } else if (contentLength < 0) {
+                    conn.setChunkedStreamingMode(0);
+                }
+            }
+
+            Set<String> connectionTokens = connectionHeaderTokens(headers);
             // Restricted headers are managed by the underlying connection; skip them.
             if (headers != null) {
                 for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
                     String key = entry.getKey();
-                    if (key == null || key.equalsIgnoreCase("Host") || key.equalsIgnoreCase("Content-Length")
-                            || key.equalsIgnoreCase("Connection") || key.equalsIgnoreCase("Upgrade")
-                            || key.equalsIgnoreCase("Transfer-Encoding") || key.equalsIgnoreCase("Keep-Alive")
-                            || key.equalsIgnoreCase("Proxy-Connection")) {
+                    if (key == null || entry.getValue() == null || entry.getValue().isEmpty()) {
+                        continue;
+                    }
+                    String lower = key.toLowerCase(Locale.ROOT);
+                    if ("host".equals(lower) || "content-length".equals(lower) || "expect".equals(lower)
+                            || HOP_BY_HOP_HEADERS.contains(lower) || connectionTokens.contains(lower)) {
                         continue;
                     }
                     String normalizedKey = normalizeHeaderKey(key);
-                    if (!entry.getValue().isEmpty()) {
-                        conn.addRequestProperty(normalizedKey, String.join(", ", entry.getValue()));
-                    }
+                    conn.addRequestProperty(normalizedKey, String.join(", ", entry.getValue()));
                 }
             }
 
             if (hasBody && body != null) {
-                conn.setRequestProperty("Content-Type", "application/octet-stream");
+                if (contentType == null || contentType.trim().isEmpty()) {
+                    contentType = "application/octet-stream";
+                }
+                conn.setRequestProperty("Content-Type", contentType);
                 try (OutputStream out = conn.getOutputStream()) {
                     byte[] buffer = new byte[8192];
                     int read;
@@ -115,6 +128,27 @@ public class JdkHttpProxyClient implements HttpProxyClient {
                 } catch (Exception ignored) {}
             }
         }
+    }
+
+    private Set<String> connectionHeaderTokens(Map<String, List<String>> headers) {
+        Set<String> tokens = new HashSet<>();
+        if (headers == null) {
+            return tokens;
+        }
+        for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+            if (entry.getKey() != null && "Connection".equalsIgnoreCase(entry.getKey()) && entry.getValue() != null) {
+                for (String value : entry.getValue()) {
+                    if (value == null) continue;
+                    for (String token : value.split(",")) {
+                        String trimmed = token.trim().toLowerCase(Locale.ROOT);
+                        if (!trimmed.isEmpty()) {
+                            tokens.add(trimmed);
+                        }
+                    }
+                }
+            }
+        }
+        return tokens;
     }
 
     private String normalizeHeaderKey(String key) {
