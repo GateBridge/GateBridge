@@ -1,0 +1,28 @@
+# Benchmarks
+
+Performance evidence for GateBridge, with the methodology and raw data needed to reproduce it.
+
+| Run | Date | Profile | Heap | Peak sustained | Report |
+|---|---|---|---|---|---|
+| Reference — `BALANCED_1GB` | 2026-12-22 | `BALANCED_1GB` | `-Xms256m -Xmx512m` | **29,840 RPS** @ 30k offered, 0 errors, p99 17.3 ms | [2026-12-22-1gb-balanced.md](2026-12-22-1gb-balanced.md) |
+
+## How a run is produced
+
+The harness lives in [`scripts/bench_docker.sh`](../../scripts/bench_docker.sh) and
+[`docker-compose.bench.yml`](../../docker-compose.bench.yml):
+
+- **Open loop** — `wrk2 -R <rate>` issues requests at a fixed offered rate instead of
+  closing the loop on responses, so latency is measured against the intended rate.
+- **Isolated containers** — `upstream`, `gateway` and `loadgen` each get their own
+  container, memory limit and CPU set. The load generator never shares a cgroup with
+  the system under test, and CPU/RSS are reported per container.
+- **Explicit profile** — `GB_PROFILE` selects the `PerformanceProfile`
+  (`STANDARD`, `BALANCED_1GB`, `RESILIENT`, `MAX_PERFORMANCE`); `GB_CAP`/`GB_FASTPATH`
+  override individual knobs only when set.
+- **Interleaved baseline** — every repetition runs `direct` (upstream only) and
+  `gateway` back to back, alternating which goes first, so drift affects both equally.
+- **Telemetry** — 5 s `docker stats` sampler, `VmHWM`/`VmRSS`, cgroup `memory.peak`,
+  JVM GC logs and the effective host/container tuning are stored next to the results.
+
+Results land in `results/<timestamp>/` (gitignored). Published runs are copied to
+`docs/benchmarks/data/<run>/`.

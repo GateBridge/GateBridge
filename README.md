@@ -518,6 +518,7 @@ Review the detailed module guides:
 *   [Custom Events API](docs/events.md)
 *   [Framework Extensibility Guide](docs/framework-extensibility.md)
 *   [Examples & Client Showcase](docs/examples.md)
+*   [Benchmarks & Reference Run](docs/benchmarks/README.md)
 
 ---
 

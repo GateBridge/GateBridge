@@ -19,3 +19,4 @@ For an in-depth breakdown of system internals, Loom concurrency, request lifecyc
 - [Examples](examples.md) — practical bootstrap and event wiring patterns for GateBridge.
 - [Logging System](logging.md) — how to integrate logging adapters (like Log4j2), log levels, and TUI redirection.
 - [Security Guide](security.md) — authentication, rate limiting, IP restriction, CORS, secrets, TLS/SSL, Telnet surface, and public endpoints.
+- [Benchmarks](benchmarks/README.md) — methodology and published runs; see the [2026-12-22 `BALANCED_1GB` reference benchmark](benchmarks/2026-12-22-1gb-balanced.md).
