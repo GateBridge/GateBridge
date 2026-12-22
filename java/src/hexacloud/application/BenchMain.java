@@ -8,6 +8,7 @@ import hexacloud.core.model.ServerNode;
 import hexacloud.core.ports.ClusterPersistencePort;
 import hexacloud.core.ports.GatewayBuilderPort;
 import hexacloud.core.ports.RunningGatewayPort;
+import hexacloud.core.server.PerformanceProfile;
 import hexacloud.core.utils.common.DebugUtils;
 import hexacloud.infra.gateway.GatewayFactory;
 
@@ -38,8 +39,10 @@ import java.util.concurrent.Executors;
  *   GB_UPSTREAMS    comma separated host:port list               (default 127.0.0.1:3001)
  *   GB_ROUTE        ingress path pattern                         (default /proxy/**)
  *   GB_TARGET_PATH  path requested on the upstream               (default /hello)
- *   GB_CAP          active requests cap, 0 = unlimited           (default 0)
- *   GB_FASTPATH     true/false, forwards gatebridge.fastpath.enabled (unset = framework default)
+ *   GB_PROFILE      performance profile (STANDARD, BALANCED_1GB,
+ *                   RESILIENT, MAX_PERFORMANCE)                  (default STANDARD)
+ *   GB_CAP          active requests cap override, 0 = unlimited  (default: profile value)
+ *   GB_FASTPATH     true/false, forwards gatebridge.fastpath.enabled (unset = profile value)
  *   GB_TIMEOUT_MS   upstream timeout                             (default 5000)
  *
  * Upstream:
@@ -84,10 +87,15 @@ public class BenchMain {
         String route = env("GB_ROUTE", "/proxy/**");
         String targetPath = env("GB_TARGET_PATH", "/hello");
         int timeoutMs = envInt("GB_TIMEOUT_MS", 5000);
+        PerformanceProfile profile = parseProfile(env("GB_PROFILE", PerformanceProfile.STANDARD.name()));
         String cluster = "bench-cluster";
 
-        // System properties read by the transport at request time.
-        System.setProperty("gatebridge.active.requests.cap", String.valueOf(envInt("GB_CAP", 0)));
+        // System properties read by the transport at request time. Only set them
+        // when explicitly overridden so the selected profile remains in control.
+        String capOverride = env("GB_CAP", "");
+        if (!capOverride.isEmpty()) {
+            System.setProperty("gatebridge.active.requests.cap", capOverride);
+        }
         String fastPath = System.getenv("GB_FASTPATH");
         if (fastPath != null && !fastPath.isBlank()) {
             System.setProperty("gatebridge.fastpath.enabled", fastPath.trim());
@@ -97,6 +105,7 @@ public class BenchMain {
                 .port(basePort)
                 .enableHttp(true)
                 .httpEngine(hexacloud.core.server.HttpEngine.UNDERTOW)
+                .performanceProfile(profile)
                 .requireToken(false, null)
                 .rateLimit(0, 0)
                 .timeout(timeoutMs);
@@ -126,7 +135,8 @@ public class BenchMain {
 
         System.out.println("[BenchMain] gateway ready: http://0.0.0.0:" + (basePort + 1) + route
                 + " -> " + Arrays.toString(nodes.stream().map(ServerNode::getFullHost).toArray())
-                + targetPath + " | cap=" + System.getProperty("gatebridge.active.requests.cap")
+                + targetPath + " | profile=" + profile
+                + " | cap=" + System.getProperty("gatebridge.active.requests.cap", String.valueOf(profile.getActiveRequestsCap()))
                 + " | cpus=" + Runtime.getRuntime().availableProcessors()
                 + " | maxHeap=" + Runtime.getRuntime().maxMemory() / (1024 * 1024) + "MB");
     }
@@ -194,6 +204,15 @@ public class BenchMain {
             return Integer.parseInt(env(key, String.valueOf(def)));
         } catch (NumberFormatException e) {
             return def;
+        }
+    }
+
+    private static PerformanceProfile parseProfile(String value) {
+        try {
+            return PerformanceProfile.valueOf(value.trim().toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Invalid GB_PROFILE '" + value + "'. Expected one of "
+                    + Arrays.toString(PerformanceProfile.values()), e);
         }
     }
 }

@@ -5,10 +5,16 @@
 #   scripts/bench_docker.sh
 #   RATES="5000 10000" REPS=3 DURATION=30 scripts/bench_docker.sh
 #
+# 1GB / BALANCED_1GB run (pinned cores, 512MB heap, 1GB container limit):
+#   BENCH_BUILD=1 MEM_LIMIT=1g GB_PROFILE=BALANCED_1GB \
+#   GATEWAY_JAVA_OPTS="-Xms256m -Xmx512m -XX:+UseG1GC -XX:+AlwaysPreTouch -XX:+ExitOnOutOfMemoryError -Xlog:gc:file=/results/gc-gateway.log:time,uptime" \
+#   CPUSET_UP=0-1 CPUSET_GW=2-9 CPUSET_LG=10-13 scripts/bench_docker.sh
+#
 # Defaults take roughly 55 minutes (2 targets x 5 rates x 5 reps x ~65 s).
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+export GIT_SHA="${GIT_SHA:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
 RATES="${RATES:-2000 5000 10000 20000 30000}"   # requests per second, total across connections
 REPS="${REPS:-5}"                               # independent repetitions per point
 DURATION="${DURATION:-60}"                      # seconds measured per run
@@ -21,6 +27,16 @@ COMPOSE="docker compose -f docker-compose.bench.yml"
 OUT="results/$(date +%Y%m%d-%H%M%S)"
 RAW="$OUT/raw"
 mkdir -p "$RAW"
+
+STATS_PID=""
+cleanup() {
+  if [ -n "$STATS_PID" ]; then
+    kill "$STATS_PID" 2>/dev/null || true
+    wait "$STATS_PID" 2>/dev/null || true
+    STATS_PID=""
+  fi
+}
+trap cleanup EXIT
 
 URL_DIRECT="http://upstream:3001/hello"
 URL_GATEWAY="http://gateway:4001/proxy/hello"
@@ -59,14 +75,34 @@ echo "== Recording environment"
   echo "cpu: $(grep -m1 'model name' /proc/cpuinfo 2>/dev/null || true)"
   echo "cores: $(nproc)"
   echo "governor: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo n/a)"
+  echo "turbo_no_turbo: $(cat /sys/devices/system/cpu/intel_pstate/no_turbo 2>/dev/null || echo n/a)"
+  echo "host sysctls: somaxconn=$(cat /proc/sys/net/core/somaxconn 2>/dev/null || echo n/a) tcp_max_syn_backlog=$(cat /proc/sys/net/ipv4/tcp_max_syn_backlog 2>/dev/null || echo n/a) netdev_max_backlog=$(cat /proc/sys/net/core/netdev_max_backlog 2>/dev/null || echo n/a) tcp_tw_reuse=$(cat /proc/sys/net/ipv4/tcp_tw_reuse 2>/dev/null || echo n/a) ip_local_port_range=$(cat /proc/sys/net/ipv4/ip_local_port_range 2>/dev/null || echo n/a)"
+  echo "swap: $(swapon --show --noheadings 2>/dev/null | tr '\n' ' ' || true)"
   echo "docker: $(docker --version)"
   echo "git: $(git rev-parse HEAD 2>/dev/null || echo n/a) dirty=$(git status --porcelain 2>/dev/null | wc -l)"
   echo "jvm: $($COMPOSE exec -T gateway java -version 2>&1 | head -1)"
   echo "images: $(docker image inspect --format '{{.RepoTags}} {{index .RepoDigests 0}}' $($COMPOSE images -q 2>/dev/null | sort -u) 2>/dev/null | tr '\n' ' ')"
   echo "params: RATES='$RATES' REPS=$REPS DURATION=$DURATION WARMUP=$WARMUP CONNS=$CONNS THREADS=$THREADS"
+  echo "gateway env: $($COMPOSE exec -T gateway env 2>/dev/null | grep -E '^(GB_|JAVA_OPTS)' | sort | tr '\n' ' ')"
+  echo "gateway sysctls: $($COMPOSE exec -T gateway sh -c 'cat /proc/sys/net/core/somaxconn /proc/sys/net/ipv4/tcp_max_syn_backlog /proc/sys/net/ipv4/tcp_tw_reuse /proc/sys/net/ipv4/ip_local_port_range 2>/dev/null | tr "\n" " "')"
   echo "--- compose config"
   $COMPOSE config
 } > "$OUT/env.txt"
+
+echo "== Starting container telemetry sampler"
+echo "timestamp,container,cpu_percent,mem_usage,mem_percent,net_io,block_io" > "$OUT/container-stats.csv"
+(
+  while true; do
+    ts=$(date -Is)
+    ids=$($COMPOSE ps -q 2>/dev/null | tr '\n' ' ' || true)
+    if [ -n "$ids" ]; then
+      docker stats --no-stream --format '{{.Name}},{{.CPUPerc}},{{.MemUsage}},{{.MemPerc}},{{.NetIO}},{{.BlockIO}}' $ids 2>/dev/null \
+        | sed "s/^/$ts,/" >> "$OUT/container-stats.csv" || true
+    fi
+    sleep 5
+  done
+) &
+STATS_PID=$!
 
 echo "== Warm-up (not recorded): ${WARMUP}s through the gateway, 20s direct"
 mid_rate=$(echo "$RATES" | awk '{print $(int((NF+1)/2))}')
@@ -112,7 +148,18 @@ for rep in $(seq 1 "$REPS"); do
 done
 
 cp results/gc-*.log "$OUT/" 2>/dev/null || true
+cleanup
 $COMPOSE stats --no-stream > "$OUT/container-stats.txt" 2>/dev/null || true
+$COMPOSE logs gateway > "$OUT/gateway.log" 2>&1 || true
+$COMPOSE logs upstream > "$OUT/upstream.log" 2>&1 || true
+{
+  echo "gateway /proc/1/status:"
+  $COMPOSE exec -T gateway sh -c 'grep -E "^(VmHWM|VmRSS|VmSize|Threads):" /proc/1/status' || true
+  echo "gateway cgroup memory.peak / memory.current:"
+  $COMPOSE exec -T gateway sh -c 'cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.current 2>/dev/null || true' || true
+  echo "upstream /proc/1/status:"
+  $COMPOSE exec -T upstream sh -c 'grep -E "^(VmHWM|VmRSS|VmSize|Threads):" /proc/1/status' || true
+} > "$OUT/memory.txt"
 
 echo "== Summary"
 python3 - "$OUT/results.csv" <<'PY' | tee "$OUT/summary.txt"

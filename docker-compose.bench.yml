@@ -16,6 +16,11 @@ x-limits: &limits
     nofile:
       soft: 1048576
       hard: 1048576
+  sysctls:
+    net.core.somaxconn: "65535"
+    net.ipv4.ip_local_port_range: "1024 65535"
+    net.ipv4.tcp_max_syn_backlog: "65535"
+    net.ipv4.tcp_tw_reuse: "1"
   volumes:
     - ./results:/results
   networks:
@@ -25,10 +30,13 @@ services:
   upstream:
     <<: *limits
     image: ${BENCH_IMAGE:-gatebridge-bench:local}
+    command: ["upstream"]
     build:
       context: .
       dockerfile: Dockerfile.bench
       target: runtime
+      args:
+        GIT_SHA: ${GIT_SHA:-unknown}
     cpuset: ${CPUSET_UP:-0-1}
     environment:
       GB_ROLE: upstream
@@ -36,8 +44,7 @@ services:
       GB_UP_DELAY_MS: ${UP_DELAY_MS:-0}
       GB_UP_PAYLOAD_BYTES: ${UP_PAYLOAD:-256}
       JAVA_OPTS: >-
-        -Xms512m -Xmx512m -XX:+UseG1GC -XX:+AlwaysPreTouch -XX:+ExitOnOutOfMemoryError
-        -Xlog:gc:file=/results/gc-upstream.log:time,uptime
+        ${UPSTREAM_JAVA_OPTS:--Xms512m -Xmx512m -XX:+UseG1GC -XX:+AlwaysPreTouch -XX:+ExitOnOutOfMemoryError -Xlog:gc:file=/results/gc-upstream.log:time,uptime}
 
   gateway:
     <<: *limits
@@ -51,11 +58,11 @@ services:
       GB_UPSTREAMS: ${GB_UPSTREAMS:-upstream:3001}
       GB_ROUTE: /proxy/**
       GB_TARGET_PATH: /hello
-      GB_CAP: ${GB_CAP:-0}
+      GB_PROFILE: ${GB_PROFILE:-STANDARD}
+      GB_CAP: ${GB_CAP:-}
       GB_FASTPATH: ${GB_FASTPATH:-}
       JAVA_OPTS: >-
-        -Xms1g -Xmx1g -XX:+UseG1GC -XX:+AlwaysPreTouch -XX:+ExitOnOutOfMemoryError
-        -Xlog:gc:file=/results/gc-gateway.log:time,uptime
+        ${GATEWAY_JAVA_OPTS:--Xms1g -Xmx1g -XX:+UseG1GC -XX:+AlwaysPreTouch -XX:+ExitOnOutOfMemoryError -Xlog:gc:file=/results/gc-gateway.log:time,uptime}
 
   loadgen:
     <<: *limits
@@ -63,11 +70,13 @@ services:
       context: .
       dockerfile: Dockerfile.bench
       target: runtime
+      args:
+        GIT_SHA: ${GIT_SHA:-unknown}
     image: ${LOADGEN_IMAGE:-gatebridge-loadgen:local}
     cpuset: ${CPUSET_LG:-6-7}
     depends_on:
       - gateway
-    command: ["bench"]
+    command: ["sleep", "infinity"]
 
 networks:
   bench:
