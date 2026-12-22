@@ -5,6 +5,7 @@ Performance evidence for GateBridge, with the methodology and raw data needed to
 | Run | Date | Profile | Heap | Peak sustained | Report |
 |---|---|---|---|---|---|
 | Reference — `BALANCED_1GB` | 2026-12-22 | `BALANCED_1GB` | `-Xms256m -Xmx512m` | **29,840 RPS** @ 30k offered, 0 errors, p99 17.3 ms | [2026-12-22-1gb-balanced.md](2026-12-22-1gb-balanced.md) |
+| Diagnosis & comparison | 2026-12-22 | `BALANCED_1GB` vs Spring Cloud Gateway vs nginx | `-Xms256m -Xmx512m` | ~41k RPS ceiling on 3 P-cores; mid-pack vs SCG, 3.6× below nginx | [2026-12-22-diagnosis.md](2026-12-22-diagnosis.md) |
 
 ## How a run is produced
 

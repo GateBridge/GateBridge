@@ -17,7 +17,7 @@ SUT commit: `fc1013414e394e95755f5a2a72bd97080f732ef7` (`master`, clean working 
 | Gateway latency overhead @ peak (vs direct) | +0.79 ms p50, +14.93 ms p99 |
 | Gateway CPU @ peak | 4.18 of 6 pinned SMT threads (70%) |
 | Gateway memory @ peak | VmHWM **667 MiB** (RSS), cgroup peak **653 MiB**, heap capped at 512 MB |
-| Gateway GC | 0 full GCs; 10,368 young/mixed pauses, max 30.0 ms, p99 8.3 ms, 1.4% total pause time |
+| Gateway GC | 0 full GCs; 7,018 young/mixed pauses, max 30.0 ms, p99 8.5 ms, 1.4% total pause time; 1,675 G1 concurrent mark cycles |
 | Upstream + loadgen memory | 611 MiB VmHWM / 8 MiB peak RSS |
 
 This meets the 20,000+ RPS / ≤512 MB heap design target and roughly doubles the
@@ -184,13 +184,15 @@ Parsed from `-Xlog:gc` over the full 3,373 s run:
 
 | Metric | Gateway | Upstream |
 |---|---:|---:|
-| Pauses | 10,368 | 268 |
+| Young/mixed evacuation pauses | 7,018 | 268 |
+| Remark + cleanup pauses | 3,350 | — |
 | Total pause time | 48.5 s (1.44% of wall clock) | 0.40 s |
 | Max pause | 29.99 ms | 6.66 ms |
-| p99 pause | 8.29 ms | 2.96 ms |
+| p99 young pause | 8.51 ms | 2.96 ms |
 | Max heap before GC | 463 MB of 512 MB | 313 MB |
 | Max heap after GC | 430 MB | 7 MB |
 | Full GCs | 0 | 0 |
+| G1 concurrent mark cycles | 1,675 (75.9 s total) | — |
 
 No Full GC, no allocation failure, and the heap never exceeded the 512 MB ceiling.
 Pause times stay in the single-digit-to-low-tens-of-milliseconds range, which is
@@ -203,10 +205,11 @@ consistent with the 17 ms p99 at 30k RPS.
    in-flight concurrency rises. At 30k RPS and 3.44 ms mean latency (wrk2, rep 1),
    Little's law gives ~103 requests in flight on average, well below the 2,500 cap, so
    the cap was not exercised and no 503 shedding occurred (0 errors).
-2. **The gateway is not saturated at 30k.** It uses 4.18 of 6 SMT threads (70%) at
-   30k, and the load generator and upstream have ample headroom. 30k offered was the
-   ceiling of the sweep, so 29,840 RPS is a lower bound on capacity, not the saturation
-   point. Higher rates were not measured.
+2. **The gateway is not saturated at 30k, but headroom is limited.** It uses 4.18 of 6
+   SMT threads (70%) at 30k, and the load generator and upstream have ample headroom.
+   30k offered was the ceiling of the sweep, so 29,840 RPS is a lower bound on capacity.
+   A follow-up saturation sweep on the same cpuset puts the real ceiling at **~41k RPS**
+   (see the [diagnosis](2026-12-22-diagnosis.md)); 30k is ~73% of that ceiling.
 3. **CPU cost per request is ~0.14 ms of one thread** at 30k (4.18 cores / 29,840
    RPS), down from ~0.24 ms at 2k where fixed per-request scheduling dominates. The
    inverse relationship is expected: fixed overheads amortise as load rises.
@@ -257,7 +260,8 @@ that the full proxy pipeline (no fast-path route) sustains the rate.
   large/slow bodies are not covered.
 - Warm-up is performed once before the campaign (90 s gateway + 20 s direct), not before
   each point; JIT is fully warm for the whole run, but there is no per-rep warm-up.
-- Rates stop at 30k, which was not a saturation point; the true ceiling is unmeasured.
+- Rates stop at 30k, which was not a saturation point; a follow-up sweep measured a
+  ~41k RPS ceiling on the same 3 P-cores ([diagnosis](2026-12-22-diagnosis.md)).
 - 5 repetitions per point with a 5 s pause; no confidence intervals are computed beyond
   the median and min..max spread.
 
