@@ -4,6 +4,7 @@ import io.undertow.server.HttpServerExchange;
 import io.undertow.util.HttpString;
 import io.undertow.util.Headers;
 import hexacloud.core.server.filter.HttpResponse;
+import hexacloud.core.utils.common.FastUtf8PrintWriter;
 import java.io.PrintWriter;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -17,38 +18,9 @@ public class UndertowHttpResponseImpl implements HttpResponse {
         return HTTP_STRING_CACHE.computeIfAbsent(name, HttpString::tryFromString);
     }
 
-    private static class FastWriter extends java.io.Writer {
-        final StringBuilder sb = new StringBuilder(256);
-
-        @Override
-        public void write(char[] cbuf, int off, int len) {
-            sb.append(cbuf, off, len);
-        }
-
-        @Override
-        public void write(String str, int off, int len) {
-            sb.append(str, off, off + len);
-        }
-
-        @Override
-        public void write(int c) {
-            sb.append((char) c);
-        }
-
-        @Override
-        public void flush() {}
-
-        @Override
-        public void close() {}
-
-        byte[] toBytes() {
-            return sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        }
-    }
-
     private final HttpServerExchange exchange;
     private PrintWriter writer;
-    private FastWriter fastWriter;
+    private FastUtf8PrintWriter fastWriter;
     private boolean statusSet = false;
 
     public UndertowHttpResponseImpl(HttpServerExchange exchange) {
@@ -88,8 +60,8 @@ public class UndertowHttpResponseImpl implements HttpResponse {
             if (!statusSet && !exchange.isResponseStarted()) {
                 exchange.setStatusCode(200);
             }
-            fastWriter = new FastWriter();
-            writer = new PrintWriter(fastWriter);
+            fastWriter = new FastUtf8PrintWriter();
+            writer = fastWriter;
         }
         return writer;
     }
@@ -109,7 +81,7 @@ public class UndertowHttpResponseImpl implements HttpResponse {
         }
         return exchange.getOutputStream();
     }
-    
+
     public void flushBuffer() {
         if (writer != null) {
             writer.flush();
@@ -118,6 +90,10 @@ public class UndertowHttpResponseImpl implements HttpResponse {
 
     public boolean hasBody() {
         return fastWriter != null;
+    }
+
+    public boolean bodyStartsWithJson() {
+        return fastWriter != null && fastWriter.startsWithJson();
     }
 
     public byte[] getBodyBytes() {

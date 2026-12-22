@@ -18,7 +18,7 @@ public enum PerformanceProfile {
      * 
      * Target Environment: Local development, debugging, or lightweight services with minimal RAM footprint.
      */
-    STANDARD(50, 0, 16, false),
+    STANDARD(50, 0, 16, false, 1024, 5000, 32 * 1024, 60000, 60000),
 
     /**
      * Balanced Profile for Constrained 1GB RAM Environments (Recommended for 1GB VPS / Docker Containers).
@@ -32,7 +32,7 @@ public enum PerformanceProfile {
      * Target Environment: Production on resource-constrained servers (1GB RAM / 512MB Heap).
      * Delivers up to 14,800+ Goodput RPS while providing strict anti-OOM protection.
      */
-    BALANCED_1GB(500, 2500, 64, true),
+    BALANCED_1GB(500, 2500, 64, true, 2500, 5000, 64 * 1024, 60000, 60000),
 
     /**
      * Resilient High-Concurrency Profile with Aggressive Load-Shedding Protection.
@@ -45,7 +45,7 @@ public enum PerformanceProfile {
      * 
      * Target Environment: High-traffic public APIs vulnerable to unexpected load surges or DDoS attempts.
      */
-    RESILIENT(500, 1500, 32, true),
+    RESILIENT(500, 1500, 32, true, 1500, 5000, 32 * 1024, 60000, 60000),
 
     /**
      * Unthrottled Maximum Performance Profile for High-Memory Dedicated Servers.
@@ -58,18 +58,30 @@ public enum PerformanceProfile {
      * 
      * Target Environment: High-capacity dedicated servers with >= 2GB allocated Heap RAM.
      */
-    MAX_PERFORMANCE(1000, 0, 256, true);
+    MAX_PERFORMANCE(1000, 0, 256, true, 10000, 5000, 128 * 1024, 60000, 60000);
 
     private final int connectionPoolSize;
     private final int activeRequestsCap;
     private final int maxBufferPoolSize;
     private final boolean fastPathEnabled;
+    private final int maxConnections;
+    private final int requestParseTimeoutMs;
+    private final int maxHeaderSize;
+    private final int noRequestTimeoutMs;
+    private final int idleTimeoutMs;
 
-    PerformanceProfile(int connectionPoolSize, int activeRequestsCap, int maxBufferPoolSize, boolean fastPathEnabled) {
+    PerformanceProfile(int connectionPoolSize, int activeRequestsCap, int maxBufferPoolSize, boolean fastPathEnabled,
+                       int maxConnections, int requestParseTimeoutMs, int maxHeaderSize,
+                       int noRequestTimeoutMs, int idleTimeoutMs) {
         this.connectionPoolSize = connectionPoolSize;
         this.activeRequestsCap = activeRequestsCap;
         this.maxBufferPoolSize = maxBufferPoolSize;
         this.fastPathEnabled = fastPathEnabled;
+        this.maxConnections = maxConnections;
+        this.requestParseTimeoutMs = requestParseTimeoutMs;
+        this.maxHeaderSize = maxHeaderSize;
+        this.noRequestTimeoutMs = noRequestTimeoutMs;
+        this.idleTimeoutMs = idleTimeoutMs;
     }
 
     public int getConnectionPoolSize() {
@@ -86,5 +98,43 @@ public enum PerformanceProfile {
 
     public boolean isFastPathEnabled() {
         return fastPathEnabled;
+    }
+
+    /**
+     * Maximum concurrent client connections accepted per non-HTTP transport
+     * (TCP proxy, Telnet, WebSocket). {@code 0} means unlimited. Individual
+     * transports can override this with their {@code gatebridge.*.max.connections}
+     * property.
+     */
+    public int getMaxConnections() {
+        return maxConnections;
+    }
+
+    /**
+     * Undertow HTTP request-parse timeout in milliseconds.
+     */
+    public int getRequestParseTimeoutMs() {
+        return requestParseTimeoutMs;
+    }
+
+    /**
+     * Undertow maximum HTTP request header block size in bytes.
+     */
+    public int getMaxHeaderSize() {
+        return maxHeaderSize;
+    }
+
+    /**
+     * Undertow idle keep-alive timeout (no request in progress) in milliseconds.
+     */
+    public int getNoRequestTimeoutMs() {
+        return noRequestTimeoutMs;
+    }
+
+    /**
+     * Undertow socket idle timeout in milliseconds. Zero disables the timeout.
+     */
+    public int getIdleTimeoutMs() {
+        return idleTimeoutMs;
     }
 }

@@ -6,6 +6,7 @@ import io.undertow.server.HttpHandler;
 import io.undertow.server.HttpServerExchange;
 import hexacloud.core.cluster.Cluster;
 import hexacloud.core.cluster.ClusterRegistry;
+import hexacloud.core.server.PerformanceProfile;
 import hexacloud.core.server.ServerTransport;
 import hexacloud.core.server.TransportState;
 import hexacloud.core.server.route.RouteRegistry;
@@ -21,16 +22,17 @@ import hexacloud.core.server.filter.builtin.TokenAuthFilter;
 import hexacloud.core.server.filter.builtin.CorsFilter;
 import hexacloud.core.server.filter.HttpFilterChainImpl;
 import hexacloud.core.utils.common.DebugUtils;
+import hexacloud.core.utils.common.FastUtf8PrintWriter;
 import hexacloud.core.utils.concurrent.ThreadManager;
 
 import java.io.PrintWriter;
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiConsumer;
 
 import hexacloud.core.server.connection.ConnectionContext;
 import hexacloud.core.server.connection.ConnectionContextImpl;
+import hexacloud.core.server.connection.ConnectionIds;
 import hexacloud.core.server.connection.ConnectionRegistry;
 
 public class UndertowHttpTransport implements ServerTransport {
@@ -45,9 +47,38 @@ public class UndertowHttpTransport implements ServerTransport {
     private final java.util.concurrent.atomic.AtomicInteger activeRequests = new java.util.concurrent.atomic.AtomicInteger(0);
     private volatile ReverseProxyService reverseProxyService;
 
-    private hexacloud.core.server.PerformanceProfile performanceProfile = hexacloud.core.server.PerformanceProfile.STANDARD;
+    private volatile PerformanceProfile performanceProfile = PerformanceProfile.STANDARD;
     private final List<HttpFilter> activeFilters = new CopyOnWriteArrayList<>();
     private hexacloud.core.ports.SslContextPort sslContextPort;
+
+    // Cached runtime configuration: read in listen()/setPerformanceProfile(), never per request.
+    private volatile boolean fastPathEnabled;
+    private volatile int activeRequestsCap;
+    private volatile boolean legacySinglePortAdmin;
+    private volatile boolean connectionRegistryEnabled = true;
+    private volatile boolean socketLifecycleEnabled = true;
+
+    private void refreshRuntimeConfiguration() {
+        PerformanceProfile profile = this.performanceProfile != null ? this.performanceProfile : PerformanceProfile.STANDARD;
+        String fastPathProp = System.getProperty("gatebridge.fastpath.enabled");
+        if (fastPathProp != null && !fastPathProp.trim().isEmpty()) {
+            fastPathEnabled = Boolean.parseBoolean(fastPathProp.trim());
+        } else {
+            fastPathEnabled = profile.isFastPathEnabled();
+        }
+        String capProp = System.getProperty("gatebridge.active.requests.cap");
+        int cap = profile.getActiveRequestsCap();
+        if (capProp != null && !capProp.trim().isEmpty()) {
+            try {
+                cap = Integer.parseInt(capProp.trim());
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        activeRequestsCap = cap > 0 ? cap : 0;
+        legacySinglePortAdmin = Boolean.parseBoolean(System.getProperty("gatebridge.admin.legacy.singleport", "false"));
+        connectionRegistryEnabled = Boolean.parseBoolean(System.getProperty("gatebridge.connection.registry.enabled", "true"));
+        socketLifecycleEnabled = Boolean.parseBoolean(System.getProperty("gatebridge.socket.lifecycle.enabled", "true"));
+    }
 
     @Override
     public void setConnectionRegistry(ConnectionRegistry registry) {
@@ -90,9 +121,10 @@ public class UndertowHttpTransport implements ServerTransport {
     }
 
     @Override
-    public void setPerformanceProfile(hexacloud.core.server.PerformanceProfile profile) {
+    public void setPerformanceProfile(PerformanceProfile profile) {
         if (profile != null) {
             this.performanceProfile = profile;
+            refreshRuntimeConfiguration();
             hexacloud.core.utils.network.HttpClientPoolConfig.applyProfile(profile);
             ReverseProxyService current = this.reverseProxyService;
             if (current != null) {
@@ -133,6 +165,7 @@ public class UndertowHttpTransport implements ServerTransport {
             }
             state = TransportState.STARTING;
             try {
+            refreshRuntimeConfiguration();
             rebuildFilters(clusters, customFilters);
             io.undertow.connector.ByteBufferPool bufferPool = createByteBufferPool();
             Undertow.Builder builder = Undertow.builder()
@@ -143,7 +176,8 @@ public class UndertowHttpTransport implements ServerTransport {
                 builder.addHttpsListener(sslContextPort.getSslPort(), "0.0.0.0", sslContextPort.getSslContext());
             }
  
-            if (performanceProfile == hexacloud.core.server.PerformanceProfile.MAX_PERFORMANCE) {
+            PerformanceProfile profile = this.performanceProfile != null ? this.performanceProfile : PerformanceProfile.STANDARD;
+            if (profile == PerformanceProfile.MAX_PERFORMANCE) {
                 builder.setServerOption(UndertowOptions.ALWAYS_SET_KEEP_ALIVE, true)
                         .setServerOption(UndertowOptions.BUFFER_PIPELINED_DATA, false)
                         .setServerOption(UndertowOptions.RECORD_REQUEST_START_TIME, false)
@@ -165,8 +199,18 @@ public class UndertowHttpTransport implements ServerTransport {
                         .setWorkerThreads(Runtime.getRuntime().availableProcessors() * 2);
             }
 
-            if (httpIdleTimeoutMs > 0) {
-                builder.setServerOption(UndertowOptions.NO_REQUEST_TIMEOUT, httpIdleTimeoutMs);
+            if (profile.getRequestParseTimeoutMs() > 0) {
+                builder.setServerOption(UndertowOptions.REQUEST_PARSE_TIMEOUT, profile.getRequestParseTimeoutMs());
+            }
+            if (profile.getMaxHeaderSize() > 0) {
+                builder.setServerOption(UndertowOptions.MAX_HEADER_SIZE, profile.getMaxHeaderSize());
+            }
+            int noRequestTimeout = httpIdleTimeoutMs > 0 ? httpIdleTimeoutMs : profile.getNoRequestTimeoutMs();
+            if (noRequestTimeout > 0) {
+                builder.setServerOption(UndertowOptions.NO_REQUEST_TIMEOUT, noRequestTimeout);
+            }
+            if (profile.getIdleTimeoutMs() > 0) {
+                builder.setServerOption(UndertowOptions.IDLE_TIMEOUT, profile.getIdleTimeoutMs());
             }
 
             virtualExecutor = ThreadManager.newVirtualThreadPool();
@@ -176,9 +220,8 @@ public class UndertowHttpTransport implements ServerTransport {
                 public void handleRequest(HttpServerExchange exchange) throws Exception {
                     String path = exchange.getRequestPath();
                     RouteResolution resolution = PathResolver.resolve(path, exchange.getRequestHeaders().getFirst(io.undertow.util.Headers.HOST), registry);
-                    boolean allowLegacySinglePortAdmin = Boolean.getBoolean("gatebridge.admin.legacy.singleport");
-                    boolean isLocalAllowed = resolution.isLocal() && (allowLegacySinglePortAdmin || !registry.isRouteAdmin(resolution.localRouteName()) || registry.isRoutePublic(resolution.localRouteName()));
-                    boolean canUseFastPath = isLocalAllowed && isFastPathEnabled() 
+                    boolean isLocalAllowed = resolution.isLocal() && (legacySinglePortAdmin || !registry.isRouteAdmin(resolution.localRouteName()) || registry.isRoutePublic(resolution.localRouteName()));
+                    boolean canUseFastPath = isLocalAllowed && fastPathEnabled
                             && registry.isRouteFastPath(resolution.localRouteName())
                             && (activeFilters.isEmpty() || (activeFilters.size() == 1 && activeFilters.get(0) instanceof CorsFilter));
 
@@ -187,7 +230,7 @@ public class UndertowHttpTransport implements ServerTransport {
                         return;
                     }
 
-                    int cap = getActiveRequestsCap();
+                    int cap = activeRequestsCap;
                     if (exchange.isInIoThread()) {
                         if (cap <= 0 || activeRequests.incrementAndGet() <= cap) {
                             exchange.dispatch(virtualExecutor, () -> {
@@ -231,7 +274,6 @@ public class UndertowHttpTransport implements ServerTransport {
     private static final io.undertow.util.HttpString HEADER_CORS_ORIGIN = io.undertow.util.HttpString.tryFromString("Access-Control-Allow-Origin");
     private static final io.undertow.util.HttpString HEADER_CORS_METHODS = io.undertow.util.HttpString.tryFromString("Access-Control-Allow-Methods");
     private static final io.undertow.util.HttpString HEADER_CORS_HEADERS = io.undertow.util.HttpString.tryFromString("Access-Control-Allow-Headers");
-    private static final java.util.concurrent.atomic.AtomicLong ATOMIC_ID_COUNTER = new java.util.concurrent.atomic.AtomicLong(0);
     private static final io.undertow.util.AttachmentKey<ConnectionContext> CONNECTION_CONTEXT_KEY = io.undertow.util.AttachmentKey.create(ConnectionContext.class);
 
     io.undertow.connector.ByteBufferPool createByteBufferPool() {
@@ -245,17 +287,14 @@ public class UndertowHttpTransport implements ServerTransport {
     }
 
     String generateConnectionId() {
-        String mode = System.getProperty("gatebridge.connection.id.generator", "atomic");
-        if ("uuid".equalsIgnoreCase(mode)) {
-            return UUID.randomUUID().toString();
-        }
-        return String.valueOf(ATOMIC_ID_COUNTER.incrementAndGet());
+        return ConnectionIds.next();
     }
 
     private void processRequest(HttpServerExchange exchange, RouteRegistry registry, RouteResolution resolution, boolean canUseFastPath) {
         ConnectionContext legacyCtx = null;
-        boolean registryEnabled = Boolean.parseBoolean(System.getProperty("gatebridge.connection.registry.enabled", "true"));
-        boolean socketLifecycleEnabled = Boolean.parseBoolean(System.getProperty("gatebridge.socket.lifecycle.enabled", "true"));
+        ConnectionContext requestCtx = null;
+        boolean registryEnabled = connectionRegistryEnabled;
+        boolean socketLifecycleEnabled = this.socketLifecycleEnabled;
 
         if (registryEnabled && connectionRegistry != null) {
             io.undertow.server.ServerConnection connection = exchange.getConnection();
@@ -269,7 +308,7 @@ public class UndertowHttpTransport implements ServerTransport {
                             String remoteAddr = exchange.getSourceAddress() != null
                                     ? exchange.getSourceAddress().toString()
                                     : "unknown";
-                            ctx = new ConnectionContextImpl(generateConnectionId(), "HTTP", remoteAddr, () -> {
+                            ctx = new ConnectionContextImpl(ConnectionIds.next(), "HTTP", remoteAddr, () -> {
                                 try {
                                     if (ownedConnection.isOpen()) {
                                         ownedConnection.close();
@@ -290,12 +329,14 @@ public class UndertowHttpTransport implements ServerTransport {
                 } else {
                     connectionRegistry.touchConnection(ctx);
                 }
+                requestCtx = ctx;
             } else {
                 String remoteAddr = exchange.getSourceAddress() != null
                         ? exchange.getSourceAddress().toString()
                         : "unknown";
-                legacyCtx = new ConnectionContextImpl(generateConnectionId(), "HTTP", remoteAddr);
+                legacyCtx = new ConnectionContextImpl(ConnectionIds.next(), "HTTP", remoteAddr);
                 connectionRegistry.registerConnection(legacyCtx);
+                requestCtx = legacyCtx;
             }
         }
         try {
@@ -316,18 +357,16 @@ public class UndertowHttpTransport implements ServerTransport {
 
                     BiConsumer<String, PrintWriter> handler = registry.getRoutes().get(resolution.localRouteName());
                     if (handler != null) {
-                        FastPrintWriter out = FAST_WRITER.get();
+                        FastUtf8PrintWriter out = FAST_WRITER.get();
                         out.reset();
                         String query = req.getQuery();
                         String args = query != null ? query : "";
                         handler.accept(args, out);
 
+                        boolean jsonBody = out.startsWithJson();
                         byte[] responseBytes = out.toBytes();
-                        String bodyStr = new String(responseBytes, java.nio.charset.StandardCharsets.UTF_8).trim();
-                        String routeNameUpper = resolution.localRouteName().toUpperCase();
-                        String contentType = "text/plain";
-                        if (routeNameUpper.equals("/") || routeNameUpper.endsWith("_JSON") || routeNameUpper.endsWith("/HEALTH") ||
-                           bodyStr.startsWith("{") || bodyStr.startsWith("[")) {
+                        String contentType = registry.getRouteContentType(resolution.localRouteName());
+                        if (jsonBody && !contentType.startsWith("application/json")) {
                             contentType = "application/json; charset=utf-8";
                         }
                         exchange.getResponseHeaders().put(io.undertow.util.Headers.CONTENT_TYPE, contentType);
@@ -371,6 +410,9 @@ public class UndertowHttpTransport implements ServerTransport {
                 sendResponse(res, exchange);
 
             } catch (Exception e) {
+                if (connectionRegistry != null && requestCtx != null) {
+                    connectionRegistry.notifyError(requestCtx, e);
+                }
                 DebugUtils.error("UndertowHttpTransport: Exception caught in filter chain pipeline: " + e.getMessage(), e);
                 try {
                     UndertowHttpResponseImpl res = new UndertowHttpResponseImpl(exchange);
@@ -392,8 +434,7 @@ public class UndertowHttpTransport implements ServerTransport {
             io.undertow.util.HeaderValues currentContentType = exchange.getResponseHeaders().get(io.undertow.util.Headers.CONTENT_TYPE);
             String current = currentContentType != null ? currentContentType.getFirst() : null;
             if (current == null || current.isEmpty() || current.startsWith("text/plain")) {
-                String bodyStr = new String(bytes, java.nio.charset.StandardCharsets.UTF_8).trim();
-                if (bodyStr.startsWith("{") || bodyStr.startsWith("[")) {
+                if (FastUtf8PrintWriter.startsWithJson(bytes, 0, bytes.length)) {
                     exchange.getResponseHeaders().put(io.undertow.util.Headers.CONTENT_TYPE, "application/json; charset=utf-8");
                 } else if (current == null) {
                     exchange.getResponseHeaders().put(io.undertow.util.Headers.CONTENT_TYPE, "text/plain");
@@ -407,7 +448,7 @@ public class UndertowHttpTransport implements ServerTransport {
     }
 
     private void executeRoute(HttpRequest r, HttpResponse s, RouteResolution resolution, RouteRegistry registry) throws Exception {
-        boolean allowLegacySinglePortAdmin = Boolean.getBoolean("gatebridge.admin.legacy.singleport");
+        boolean allowLegacySinglePortAdmin = this.legacySinglePortAdmin;
 
         if (resolution.isProxy()) {
             Cluster targetCluster = ClusterRegistry.getInstance().getCluster(resolution.targetClusterName());
@@ -443,12 +484,7 @@ public class UndertowHttpTransport implements ServerTransport {
             if (allowLegacySinglePortAdmin || !registry.isRouteAdmin(resolution.localRouteName()) || registry.isRoutePublic(resolution.localRouteName())) {
                 BiConsumer<String, PrintWriter> handler = registry.getRoutes().get(resolution.localRouteName());
                 if (handler != null) {
-                    String routeNameUpper = resolution.localRouteName().toUpperCase();
-                    String contentType = "text/plain";
-                    if (routeNameUpper.equals("/") || routeNameUpper.endsWith("_JSON") || routeNameUpper.endsWith("/HEALTH")) {
-                        contentType = "application/json; charset=utf-8";
-                    }
-                    s.setContentType(contentType);
+                    s.setContentType(registry.getRouteContentType(resolution.localRouteName()));
                     try (PrintWriter out = s.getWriter()) {
                         String query = r.getQuery();
                         String args = query != null ? query : "";
@@ -461,24 +497,6 @@ public class UndertowHttpTransport implements ServerTransport {
         } else {
             errorHandler.handleStatus(s, 404, "Unknown Route: " + r.getPath());
         }
-    }
-
-    private int getActiveRequestsCap() {
-        String capProp = System.getProperty("gatebridge.active.requests.cap");
-        if (capProp != null && !capProp.trim().isEmpty()) {
-            try {
-                return Integer.parseInt(capProp.trim());
-            } catch (NumberFormatException ignored) {}
-        }
-        return performanceProfile != null ? performanceProfile.getActiveRequestsCap() : 0;
-    }
-
-    private boolean isFastPathEnabled() {
-        String fastPathProp = System.getProperty("gatebridge.fastpath.enabled");
-        if (fastPathProp != null && !fastPathProp.trim().isEmpty()) {
-            return Boolean.parseBoolean(fastPathProp.trim());
-        }
-        return performanceProfile != null && performanceProfile.isFastPathEnabled();
     }
 
     private boolean isStaleContext(ConnectionContext ctx) {
@@ -536,60 +554,5 @@ public class UndertowHttpTransport implements ServerTransport {
         return state == TransportState.RUNNING;
     }
 
-    private static final ThreadLocal<FastPrintWriter> FAST_WRITER = ThreadLocal.withInitial(FastPrintWriter::new);
-
-    private static class FastPrintWriter extends java.io.PrintWriter {
-        private static class StringBuilderWriter extends java.io.Writer {
-            final StringBuilder sb = new StringBuilder(512);
-
-            @Override
-            public void write(char[] cbuf, int off, int len) {
-                sb.append(cbuf, off, len);
-            }
-
-            @Override
-            public void write(String str, int off, int len) {
-                sb.append(str, off, off + len);
-            }
-
-            @Override
-            public void write(int c) {
-                sb.append((char)c);
-            }
-
-            @Override
-            public void flush() {}
-
-            @Override
-            public void close() {}
-
-            void reset() {
-                sb.setLength(0);
-            }
-
-            byte[] toBytes() {
-                return sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            }
-        }
-
-        private final StringBuilderWriter sbw;
-
-        public FastPrintWriter() {
-            this(new StringBuilderWriter());
-        }
-
-        private FastPrintWriter(StringBuilderWriter sbw) {
-            super(sbw);
-            this.sbw = sbw;
-        }
-
-        public void reset() {
-            sbw.reset();
-            clearError();
-        }
-
-        public byte[] toBytes() {
-            return sbw.toBytes();
-        }
-    }
+    private static final ThreadLocal<FastUtf8PrintWriter> FAST_WRITER = ThreadLocal.withInitial(FastUtf8PrintWriter::new);
 }

@@ -40,4 +40,19 @@ public class PerformanceProfileTest {
         assertEquals(16, profile.getMaxBufferPoolSize());
         assertFalse(profile.isFastPathEnabled());
     }
+
+    @Test
+    public void testTransportAndUndertowLimits() {
+        assertEquals(1024, PerformanceProfile.STANDARD.getMaxConnections());
+        assertEquals(2500, PerformanceProfile.BALANCED_1GB.getMaxConnections());
+        assertEquals(1500, PerformanceProfile.RESILIENT.getMaxConnections());
+        assertEquals(10000, PerformanceProfile.MAX_PERFORMANCE.getMaxConnections());
+
+        for (PerformanceProfile profile : PerformanceProfile.values()) {
+            assertTrue(profile.getRequestParseTimeoutMs() > 0, profile + " requestParseTimeoutMs");
+            assertTrue(profile.getMaxHeaderSize() > 0, profile + " maxHeaderSize");
+            assertTrue(profile.getNoRequestTimeoutMs() > 0, profile + " noRequestTimeoutMs");
+            assertTrue(profile.getIdleTimeoutMs() > 0, profile + " idleTimeoutMs");
+        }
+    }
 }

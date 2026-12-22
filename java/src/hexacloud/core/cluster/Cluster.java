@@ -1,8 +1,12 @@
 package hexacloud.core.cluster;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 
 import hexacloud.core.model.NodeStatus;
@@ -25,6 +29,9 @@ public class Cluster {
     }
 
     private final ConcurrentHashMap<String, ServerNode> cluster;
+    private final ConcurrentHashMap<String, ServerNode> nodesByHostPort = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, AtomicInteger> nodeFailureCounters = new ConcurrentHashMap<>();
+    private volatile List<ServerNode> snapshot = Collections.emptyList();
     private final ClusterEventBusManager eventManager;
     private final ClusterSecurityManager securityManager;
     private final RouteRegistry routeRegistry;
@@ -169,10 +176,17 @@ public class Cluster {
                     }
                 }
                 for (String nodeId : toPrune) {
-                    cluster.remove(nodeId);
+                    ServerNode removed = cluster.remove(nodeId);
+                    if (removed != null) {
+                        nodesByHostPort.remove(hostPortKey(removed.host(), removed.port()), removed);
+                    }
+                    nodeFailureCounters.remove(nodeId);
                     staticNodes.remove(nodeId);
                     persistedStaticNodes.remove(nodeId);
                     pruned = true;
+                }
+                if (pruned) {
+                    refreshSnapshot();
                 }
             }
         } finally {
@@ -264,43 +278,65 @@ public class Cluster {
     }
 
     public List<ServerNode> getCluster() {
-        lock.lock();
-        try {
-            return new ArrayList<>(cluster.values());
-        } finally {
-            lock.unlock();
-        }
+        return new ArrayList<>(snapshot);
+    }
+
+    /**
+     * Returns an immutable, point-in-time snapshot of the registered nodes.
+     * The snapshot is replaced under the cluster lock on every mutation, so
+     * hot paths can iterate it without locking or copying.
+     */
+    public List<ServerNode> getClusterSnapshot() {
+        return snapshot;
     }
 
     public ServerNode selectNode() {
-        lock.lock();
-        try {
-            List<ServerNode> activeNodes = new ArrayList<>();
-            for (ServerNode n : cluster.values()) {
-                if (n != null && n.status() == NodeStatus.ONLINE && !n.telemetryOnly()
-                        && (n.routingProtocol() == hexacloud.core.model.RoutingProtocol.HTTP
-                         || n.routingProtocol() == hexacloud.core.model.RoutingProtocol.GRPC)) {
-                    activeNodes.add(n);
-                }
+        List<ServerNode> nodes = snapshot;
+        int eligibleCount = 0;
+        for (int i = 0; i < nodes.size(); i++) {
+            ServerNode n = nodes.get(i);
+            if (isHttpEligible(n)) {
+                eligibleCount++;
             }
-            if (activeNodes.isEmpty()) {
-                return null;
-            }
-            int selectedIndex = (roundRobinIdx.getAndIncrement() & Integer.MAX_VALUE) % activeNodes.size();
-            return activeNodes.get(selectedIndex);
-        } finally {
-            lock.unlock();
         }
+        if (eligibleCount == 0) {
+            return null;
+        }
+        int selectedIndex = (roundRobinIdx.getAndIncrement() & Integer.MAX_VALUE) % eligibleCount;
+        int seen = 0;
+        for (int i = 0; i < nodes.size(); i++) {
+            ServerNode n = nodes.get(i);
+            if (isHttpEligible(n)) {
+                if (seen == selectedIndex) {
+                    return n;
+                }
+                seen++;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isHttpEligible(ServerNode n) {
+        return n != null && n.status() == NodeStatus.ONLINE && !n.telemetryOnly()
+                && (n.routingProtocol() == hexacloud.core.model.RoutingProtocol.HTTP
+                 || n.routingProtocol() == hexacloud.core.model.RoutingProtocol.GRPC);
     }
     // this method ok
     public void updateStatusServer(String nodeId, NodeStatus status) {
         lock.lock();
         try {
-            if (!this.cluster.containsKey(nodeId)) {
+            ServerNode current = nodeId != null ? this.cluster.get(nodeId) : null;
+            if (current == null) {
                 DebugUtils.error(this.clusterName, nodeId, "Cannot update status: Server node '" + nodeId + "' is not registered in the cluster.");
                 return;
             }
-            this.cluster.computeIfPresent(nodeId, (key, serverNode) -> serverNode.withStatus(status));
+            if (status == null || current.status() == status) {
+                return;
+            }
+            ServerNode updated = current.withStatus(status);
+            this.cluster.put(nodeId, updated);
+            nodesByHostPort.put(hostPortKey(updated.host(), updated.port()), updated);
+            refreshSnapshot();
         } finally {
             lock.unlock();
         }
@@ -310,27 +346,65 @@ public class Cluster {
                                                  String runtime, Integer latencyMs, NodeStatus requestedStatus) {
         lock.lock();
         try {
-            String targetKey = findNodeKey(host, port);
-            if (targetKey == null) {
+            ServerNode current = host == null ? null : nodesByHostPort.get(hostPortKey(host, port));
+            if (current == null) {
                 DebugUtils.error(this.clusterName, host + ":" + port, "Cannot update telemetry: server node is not registered.");
                 return null;
             }
 
-            ServerNode current = this.cluster.get(targetKey);
             NodeStatus nextStatus = requestedStatus != null ? requestedStatus : NodeStatus.ONLINE;
             boolean statusChanged = current.status() != nextStatus;
             boolean telemetryUpdated = cpuUsage != null || ramUsage != null || runtime != null || latencyMs != null;
 
-            ServerNode updated = statusChanged ? current.withStatus(nextStatus) : current;
-            if (cpuUsage != null) updated.setCpuUsage(cpuUsage);
-            if (ramUsage != null) updated.setRamUsage(ramUsage);
-            if (runtime != null) updated.setRuntime(runtime);
-            if (latencyMs != null) updated.setLatencyMs(latencyMs);
+            ServerNode updated = current;
+            if (statusChanged) {
+                updated = current.withStatus(nextStatus);
+                applyTelemetry(updated, cpuUsage, ramUsage, runtime, latencyMs);
+                this.cluster.put(updated.getId(), updated);
+                nodesByHostPort.put(hostPortKey(updated.host(), updated.port()), updated);
+                refreshSnapshot();
+            } else {
+                applyTelemetry(current, cpuUsage, ramUsage, runtime, latencyMs);
+            }
 
-            this.cluster.put(targetKey, updated);
             return new NodeUpdateResult(updated.getFullHost(), updated.pingProtocol().getFriendlyName(), statusChanged, telemetryUpdated, current.getId());
         } finally {
             lock.unlock();
+        }
+    }
+
+    private static void applyTelemetry(ServerNode node, Double cpuUsage, Double ramUsage,
+                                       String runtime, Integer latencyMs) {
+        if (cpuUsage != null) node.setCpuUsage(cpuUsage);
+        if (ramUsage != null) node.setRamUsage(ramUsage);
+        if (runtime != null) node.setRuntime(runtime);
+        if (latencyMs != null) node.setLatencyMs(latencyMs);
+    }
+
+    /**
+     * Records a transport-level connection failure for a node. The node is
+     * marked OFFLINE once the configured consecutive failure threshold is
+     * reached; a successful connection resets the counter.
+     */
+    public void reportNodeFailure(String nodeId, Throwable cause) {
+        if (nodeId == null) {
+            return;
+        }
+        int threshold = Integer.getInteger("gatebridge.node.failureThreshold", ClusterConfig.DEFAULT_FAILURE_THRESHOLD);
+        if (threshold < 1) {
+            threshold = 1;
+        }
+        AtomicInteger counter = nodeFailureCounters.computeIfAbsent(nodeId, k -> new AtomicInteger());
+        int failures = counter.incrementAndGet();
+        if (failures >= threshold && counter.compareAndSet(failures, 0)) {
+            DebugUtils.error(this.clusterName, nodeId, "Node marked OFFLINE after connection failure: " + nodeId, cause);
+            updateStatusServer(nodeId, NodeStatus.OFFLINE);
+        }
+    }
+
+    public void reportNodeSuccess(String nodeId) {
+        if (nodeId != null) {
+            nodeFailureCounters.remove(nodeId);
         }
     }
 
@@ -343,8 +417,12 @@ public class Cluster {
         lock.lock();
         try {
             String key = updatedNode.getId();
-            if (this.cluster.containsKey(key)) {
+            ServerNode previous = this.cluster.get(key);
+            if (previous != null) {
                 this.cluster.put(key, updatedNode);
+                nodesByHostPort.remove(hostPortKey(previous.host(), previous.port()), previous);
+                nodesByHostPort.put(hostPortKey(updatedNode.host(), updatedNode.port()), updatedNode);
+                refreshSnapshot();
                 DebugUtils.info("Updated server node configuration: " + updatedNode);
                 updated = true;
             }
@@ -428,7 +506,17 @@ public class Cluster {
         }
 
         cluster.put(node.getId(), node);
+        nodesByHostPort.put(hostPortKey(node.host(), node.port()), node);
+        refreshSnapshot();
         return true;
+    }
+
+    private void refreshSnapshot() {
+        snapshot = Collections.unmodifiableList(new ArrayList<>(cluster.values()));
+    }
+
+    private static String hostPortKey(String host, int port) {
+        return ServerNode.normalizeHost(host) + '\u0000' + port;
     }
     
     private boolean removeClusterNode() {
@@ -436,19 +524,20 @@ public class Cluster {
             DebugUtils.error(this.clusterName, null, "Cluster is empty. No nodes to remove.");
             return false;
         }
-        final boolean[] removed = {false};
-        cluster.keySet().stream()
-            .reduce((first, second) -> second)
-            .ifPresent(lastKey -> {
-                cluster.remove(lastKey);
-                removed[0] = true;
-            });
-        return removed[0];
+        String lastKey = null;
+        Iterator<String> it = cluster.keySet().iterator();
+        while (it.hasNext()) {
+            lastKey = it.next();
+        }
+        return lastKey != null && removeClusterNode(lastKey);
     }
 
     private boolean removeClusterNode(String nodeId) {
-        if (cluster.containsKey(nodeId)) {
-            cluster.remove(nodeId);
+        ServerNode removed = nodeId != null ? cluster.remove(nodeId) : null;
+        if (removed != null) {
+            nodesByHostPort.remove(hostPortKey(removed.host(), removed.port()), removed);
+            nodeFailureCounters.remove(nodeId);
+            refreshSnapshot();
             return true;
         }
         return false;
@@ -497,18 +586,6 @@ public class Cluster {
         }
 
         return true;
-    }
-
-    private String findNodeKey(String host, int port) {
-        if (host == null) return null;
-        String normalizedTargetHost = host.replaceAll("^[a-zA-Z]+://", "");
-        for (ServerNode node : cluster.values()) {
-            if (node == null) continue;
-            if (node.getHostWithoutProtocol().equals(normalizedTargetHost) && node.port() == port) {
-                return node.getId();
-            }
-        }
-        return null;
     }
 
     public String getClusterName() {

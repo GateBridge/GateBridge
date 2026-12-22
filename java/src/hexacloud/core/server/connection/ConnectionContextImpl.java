@@ -16,6 +16,8 @@ public class ConnectionContextImpl implements ConnectionContext {
     private final String remoteAddress;
     private final long connectedAtMs;
     private final AtomicLong lastActiveMs;
+    private final AtomicLong lastHeartbeatNanos = new AtomicLong(Long.MIN_VALUE);
+    private final AtomicLong lastTouchWriteMs = new AtomicLong(Long.MIN_VALUE);
     private final AtomicBoolean alive;
     private final Runnable onClose;
 
@@ -69,8 +71,35 @@ public class ConnectionContextImpl implements ConnectionContext {
 
     @Override
     public void touch() {
-        if (alive.get()) {
-            lastActiveMs.set(System.currentTimeMillis());
+        if (!alive.get()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        while (true) {
+            long lastWrite = lastTouchWriteMs.get();
+            if (lastWrite != Long.MIN_VALUE && now - lastWrite < 1000L) {
+                return;
+            }
+            if (lastTouchWriteMs.compareAndSet(lastWrite, now)) {
+                lastActiveMs.set(now);
+                return;
+            }
+        }
+    }
+
+    @Override
+    public boolean tryHeartbeat(long nowNanos, long intervalNanos) {
+        if (intervalNanos <= 0L) {
+            return true;
+        }
+        while (true) {
+            long last = lastHeartbeatNanos.get();
+            if (last != Long.MIN_VALUE && nowNanos - last < intervalNanos) {
+                return false;
+            }
+            if (lastHeartbeatNanos.compareAndSet(last, nowNanos)) {
+                return true;
+            }
         }
     }
 

@@ -17,7 +17,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -28,10 +27,12 @@ import hexacloud.core.cluster.event.ClusterEvent;
 import hexacloud.core.event.Event;
 import hexacloud.core.event.EventBusManager;
 import hexacloud.core.event.EventListener;
+import hexacloud.core.server.PerformanceProfile;
 import hexacloud.core.server.ServerTransport;
 import hexacloud.core.server.TransportState;
 import hexacloud.core.server.connection.ConnectionContext;
 import hexacloud.core.server.connection.ConnectionContextImpl;
+import hexacloud.core.server.connection.ConnectionIds;
 import hexacloud.core.server.connection.ConnectionRegistry;
 import hexacloud.core.server.filter.HttpFilter;
 import hexacloud.core.server.route.RouteRegistry;
@@ -75,6 +76,12 @@ public class WsTransport implements ServerTransport {
     private final List<ClientConnection> clients = new CopyOnWriteArrayList<>();
     private final EventListener<Event> eventInterceptor = this::broadcastEvent;
     private volatile ConnectionRegistry connectionRegistry;
+    private volatile PerformanceProfile performanceProfile = PerformanceProfile.STANDARD;
+    private volatile Integer configuredMaxConnections;
+    private final java.util.concurrent.atomic.AtomicInteger activeConnections = new java.util.concurrent.atomic.AtomicInteger(0);
+    private final AtomicLong lastCapLogMs = new AtomicLong(0L);
+    private static final int ACCEPT_RETRY_DELAY_MS = 50;
+    private static final long CAP_LOG_INTERVAL_MS = 5000L;
 
     @Override
     public void setConnectionRegistry(ConnectionRegistry registry) {
@@ -82,8 +89,46 @@ public class WsTransport implements ServerTransport {
     }
 
     @Override
+    public void setPerformanceProfile(PerformanceProfile profile) {
+        if (profile != null) {
+            this.performanceProfile = profile;
+        }
+    }
+
+    @Override
     public void setIdleTimeout(int timeoutMs) {
         this.idleTimeoutMs = timeoutMs;
+    }
+
+    private int effectiveMaxConnections() {
+        return SocketConfigurer.effectiveMaxConnections(configuredMaxConnections, performanceProfile);
+    }
+
+    private boolean reserveConnection() {
+        int cap = effectiveMaxConnections();
+        if (cap <= 0) {
+            activeConnections.incrementAndGet();
+            return true;
+        }
+        while (true) {
+            int current = activeConnections.get();
+            if (current >= cap) {
+                return false;
+            }
+            if (activeConnections.compareAndSet(current, current + 1)) {
+                return true;
+            }
+        }
+    }
+
+    private void logCapRateLimited(int port) {
+        long now = System.currentTimeMillis();
+        long last = lastCapLogMs.get();
+        if (last == 0L || now - last >= CAP_LOG_INTERVAL_MS) {
+            if (lastCapLogMs.compareAndSet(last, now)) {
+                DebugUtils.error("WebSocket Transport connection cap reached on port " + port + "; closing excess connection.");
+            }
+        }
     }
 
     @Override
@@ -96,8 +141,9 @@ public class WsTransport implements ServerTransport {
             ServerSocket bound = null;
             ExecutorService pool = null;
             try {
+                configuredMaxConnections = SocketConfigurer.optionalIntProperty("gatebridge.ws.max.connections");
                 pool = ThreadManager.newVirtualThreadPool();
-                bound = new ServerSocket(port);
+                bound = SocketConfigurer.openServerSocket(port);
                 this.threadPool = pool;
                 this.serverSocket = bound;
                 EventBusManager.getGlobal().addInterceptor(eventInterceptor);
@@ -132,15 +178,38 @@ public class WsTransport implements ServerTransport {
             while (state == TransportState.RUNNING && !listenSocket.isClosed()) {
                 try {
                     Socket socket = listenSocket.accept();
-                    ExecutorService pool = this.threadPool;
-                    if (pool != null && !pool.isShutdown()) {
-                        pool.execute(() -> acceptClient(socket));
-                    } else {
+                    if (!reserveConnection()) {
                         closeQuietly(socket);
+                        logCapRateLimited(listenSocket.getLocalPort());
+                        continue;
+                    }
+                    try {
+                        SocketConfigurer.configureClientSocket(socket, true, 0);
+                        ExecutorService pool = this.threadPool;
+                        if (pool != null && !pool.isShutdown()) {
+                            pool.execute(() -> {
+                                try {
+                                    acceptClient(socket);
+                                } finally {
+                                    activeConnections.decrementAndGet();
+                                }
+                            });
+                        } else {
+                            activeConnections.decrementAndGet();
+                            closeQuietly(socket);
+                        }
+                    } catch (RuntimeException runtimeFailure) {
+                        activeConnections.decrementAndGet();
+                        closeQuietly(socket);
+                        DebugUtils.error("WebSocket Transport failed to dispatch accepted connection", runtimeFailure);
                     }
                 } catch (IOException ex) {
                     if (state == TransportState.RUNNING && !listenSocket.isClosed()) {
                         DebugUtils.error("WebSocket Transport failed on listener socket", ex);
+                        SocketConfigurer.sleepAfterAcceptError(ACCEPT_RETRY_DELAY_MS);
+                        if (Thread.currentThread().isInterrupted()) {
+                            break;
+                        }
                     } else {
                         break;
                     }
@@ -170,18 +239,13 @@ public class WsTransport implements ServerTransport {
             closeQuietly(socket);
             return;
         }
-        try {
-            socket.setTcpNoDelay(true);
-            socket.setKeepAlive(true);
-        } catch (SocketException ignored) {
-        }
         ConnectionContext ctx = null;
         if (connectionRegistry != null) {
             String remoteAddr = socket.getRemoteSocketAddress() != null
                     ? socket.getRemoteSocketAddress().toString()
                     : (socket.getInetAddress() != null ? socket.getInetAddress().getHostAddress() : "unknown");
             ctx = new ConnectionContextImpl(
-                    UUID.randomUUID().toString(),
+                    ConnectionIds.next(),
                     "WS",
                     remoteAddr,
                     () -> closeQuietly(socket)
@@ -218,6 +282,9 @@ public class WsTransport implements ServerTransport {
             client.sendText(JsonSerializer.serialize(connected));
             waitForClientClose(client);
         } catch (Exception e) {
+            if (connectionRegistry != null && ctx != null && !isNormalDisconnect(e)) {
+                connectionRegistry.notifyError(ctx, e);
+            }
             if (state == TransportState.RUNNING && !isNormalDisconnect(e)) {
                 DebugUtils.error("WebSocket Transport failed to accept client", e);
             }

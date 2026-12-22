@@ -134,15 +134,27 @@ public class JdkHttpProxyClient implements HttpProxyClient {
             if (entry.getKey() != null && "Connection".equalsIgnoreCase(entry.getKey()) && entry.getValue() != null) {
                 for (String value : entry.getValue()) {
                     if (value == null) continue;
-                    for (String token : value.split(",")) {
-                        String trimmed = token.trim().toLowerCase(Locale.ROOT);
-                        if (!trimmed.isEmpty()) {
-                            tokens.add(trimmed);
-                        }
-                    }
+                    addCommaSeparatedTokens(value, tokens);
                 }
             }
         }
         return tokens;
+    }
+
+    private static void addCommaSeparatedTokens(String value, Set<String> tokens) {
+        int len = value.length();
+        int start = 0;
+        for (int i = 0; i <= len; i++) {
+            if (i == len || value.charAt(i) == ',') {
+                int s = start;
+                int e = i;
+                while (s < e && value.charAt(s) <= ' ') s++;
+                while (e > s && value.charAt(e - 1) <= ' ') e--;
+                if (s < e) {
+                    tokens.add(value.substring(s, e).toLowerCase(Locale.ROOT));
+                }
+                start = i + 1;
+            }
+        }
     }
 }

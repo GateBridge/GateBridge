@@ -56,4 +56,17 @@ public interface ConnectionContext {
      * Closes the connection and invokes any registered close actions.
      */
     void close();
+
+    /**
+     * Claims the right to dispatch a heartbeat for this connection if at least
+     * {@code intervalNanos} elapsed since the previous heartbeat. Implementations
+     * without per-connection state may accept every heartbeat.
+     *
+     * @param nowNanos monotonic timestamp from {@link System#nanoTime()}
+     * @param intervalNanos minimum interval between heartbeat dispatches
+     * @return true if a heartbeat should be dispatched now
+     */
+    default boolean tryHeartbeat(long nowNanos, long intervalNanos) {
+        return true;
+    }
 }

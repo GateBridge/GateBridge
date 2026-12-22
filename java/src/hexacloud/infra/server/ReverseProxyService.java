@@ -24,11 +24,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 
 public class ReverseProxyService {
     private static final int HTTP_LOCALHOST_PREFIX_LEN = "http://localhost:".length();
@@ -40,11 +38,11 @@ public class ReverseProxyService {
     private static final ScheduledExecutorService BODY_WATCHDOG =
             ThreadManager.newScheduledThreadPool(1, "proxy-body-watchdog-");
 
+    private static final int STREAM_BUFFER_SIZE = 8192;
+
     private final HttpProxyClient proxyClient;
     private final HttpErrorHandler errorHandler;
-    private static final ConcurrentLinkedQueue<byte[]> BUFFER_POOL = new ConcurrentLinkedQueue<>();
-    private static final AtomicInteger bufferCount = new AtomicInteger(0);
-    private PerformanceProfile performanceProfile = PerformanceProfile.STANDARD;
+    private volatile PerformanceProfile performanceProfile = PerformanceProfile.STANDARD;
 
     public ReverseProxyService(HttpProxyClient proxyClient, HttpErrorHandler errorHandler) {
         this.proxyClient = proxyClient != null ? proxyClient : new JdkHttpProxyClient();
@@ -63,16 +61,6 @@ public class ReverseProxyService {
             this.performanceProfile = profile;
             HttpClientPoolConfig.applyProfile(profile);
         }
-    }
-
-    private int getMaxBufferPoolSize() {
-        String capProp = System.getProperty("gatebridge.buffer.pool.max");
-        if (capProp != null && !capProp.trim().isEmpty()) {
-            try {
-                return Integer.parseInt(capProp.trim());
-            } catch (NumberFormatException ignored) {}
-        }
-        return performanceProfile != null ? performanceProfile.getMaxBufferPoolSize() : 64;
     }
 
     public void proxyRequest(HttpRequest req, HttpResponse res, Cluster targetCluster, String subpath, int timeoutMs) {
@@ -131,11 +119,12 @@ public class ReverseProxyService {
 
             long latencyMs = (System.nanoTime() - startNanos) / 1_000_000L;
 
-            // Passive Telemetry extraction
+            // Passive Telemetry extraction: write directly to the selected node
+            // (fields are volatile and copied on status replacement) instead of
+            // taking the cluster lock and allocating a NodeUpdateResult per request.
             Double cpuVal = parseHeaderDouble(response.headers(), "X-Telemetry-CPU", "X-Node-CPU");
             Double ramVal = parseHeaderDouble(response.headers(), "X-Telemetry-RAM", "X-Node-RAM");
 
-            targetCluster.updateTelemetryServer(targetNode.host(), targetNode.port(), cpuVal, ramVal, null, (int) latencyMs, null);
             if (cpuVal != null) targetNode.setCpuUsage(cpuVal);
             if (ramVal != null) targetNode.setRamUsage(ramVal);
             targetNode.setLatencyMs((int) latencyMs);
@@ -182,12 +171,7 @@ public class ReverseProxyService {
                 if (out == null) {
                     return;
                 }
-                byte[] buffer = BUFFER_POOL.poll();
-                if (buffer != null) {
-                    bufferCount.decrementAndGet();
-                } else {
-                    buffer = new byte[8192];
-                }
+                byte[] buffer = new byte[STREAM_BUFFER_SIZE];
                 try {
                     watchdog.start();
                     int bytesRead;
@@ -201,10 +185,6 @@ public class ReverseProxyService {
                     out.flush();
                 } finally {
                     watchdog.cancel();
-                    if (bufferCount.get() < getMaxBufferPoolSize()) {
-                        BUFFER_POOL.offer(buffer);
-                        bufferCount.incrementAndGet();
-                    }
                 }
             }
         } catch (Exception e) {
@@ -221,17 +201,31 @@ public class ReverseProxyService {
         for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
             if (entry.getKey() != null && "Connection".equalsIgnoreCase(entry.getKey()) && entry.getValue() != null) {
                 for (String value : entry.getValue()) {
-                    if (value == null) continue;
-                    for (String token : value.split(",")) {
-                        String trimmed = token.trim().toLowerCase(Locale.ROOT);
-                        if (!trimmed.isEmpty()) {
-                            tokens.add(trimmed);
-                        }
-                    }
+                    addCommaSeparatedTokens(value, tokens);
                 }
             }
         }
         return tokens;
+    }
+
+    private static void addCommaSeparatedTokens(String value, Set<String> tokens) {
+        if (value == null) {
+            return;
+        }
+        int len = value.length();
+        int start = 0;
+        for (int i = 0; i <= len; i++) {
+            if (i == len || value.charAt(i) == ',') {
+                int s = start;
+                int e = i;
+                while (s < e && value.charAt(s) <= ' ') s++;
+                while (e > s && value.charAt(e - 1) <= ' ') e--;
+                if (s < e) {
+                    tokens.add(value.substring(s, e).toLowerCase(Locale.ROOT));
+                }
+                start = i + 1;
+            }
+        }
     }
 
     private void closeQuietly(InputStream in) {
@@ -296,28 +290,67 @@ public class ReverseProxyService {
         }
     }
 
-    private Double parseHeaderDouble(Map<String, List<String>> headers, String... headerNames) {
-        if (headers == null) return null;
-        for (String hName : headerNames) {
-            List<String> vals = headers.get(hName);
-            if (vals == null || vals.isEmpty()) {
-                for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
-                    if (hName.equalsIgnoreCase(entry.getKey())) {
-                        vals = entry.getValue();
-                        break;
-                    }
-                }
+    /**
+     * Extracts a telemetry double from response headers. Missing headers are a
+     * normal case (backends without telemetry instrumentation) and never log.
+     */
+    private Double parseHeaderDouble(Map<String, List<String>> headers, String primaryName, String fallbackName) {
+        if (headers == null || headers.isEmpty()) {
+            return null;
+        }
+        String primaryValue = null;
+        String fallbackValue = null;
+        for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+            String key = entry.getKey();
+            if (key == null) {
+                continue;
             }
-            if (vals != null && !vals.isEmpty()) {
-                String val = vals.get(0);
-                if (val != null && !val.trim().isEmpty()) {
-                    try {
-                        return Double.parseDouble(val.replace("%", "").trim());
-                    } catch (NumberFormatException ignored) {}
-                }
+            List<String> vals = entry.getValue();
+            if (vals == null || vals.isEmpty()) {
+                continue;
+            }
+            if (primaryName.equalsIgnoreCase(key)) {
+                primaryValue = vals.get(0);
+            } else if (fallbackName.equalsIgnoreCase(key)) {
+                fallbackValue = vals.get(0);
             }
         }
-        return null;
+        Double parsed = parsePercentDouble(primaryValue);
+        if (parsed != null) {
+            return parsed;
+        }
+        return parsePercentDouble(fallbackValue);
+    }
+
+    private static Double parsePercentDouble(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        int start = 0;
+        int end = raw.length();
+        while (start < end && raw.charAt(start) <= ' ') start++;
+        while (end > start && raw.charAt(end - 1) <= ' ') end--;
+        if (start >= end) {
+            return null;
+        }
+        StringBuilder cleaned = null;
+        for (int i = start; i < end; i++) {
+            char c = raw.charAt(i);
+            if (c == '%') {
+                if (cleaned == null) {
+                    cleaned = new StringBuilder(end - start);
+                    cleaned.append(raw, start, i);
+                }
+            } else if (cleaned != null) {
+                cleaned.append(c);
+            }
+        }
+        String value = cleaned != null ? cleaned.toString() : raw.substring(start, end);
+        try {
+            return Double.parseDouble(value);
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
     }
 
     private void appendHeader(Map<String, List<String>> headers, String key, String value) {

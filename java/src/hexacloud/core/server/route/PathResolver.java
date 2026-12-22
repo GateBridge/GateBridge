@@ -22,7 +22,7 @@ public class PathResolver {
 
         String matchingPath = path;
         if (path.contains("//")) {
-            matchingPath = path.replaceAll("//+", "/");
+            matchingPath = collapseSlashes(path);
             if (registry != null) {
                 String upper = matchingPath.toUpperCase();
                 if (registry.getRoutes().containsKey(upper)) {
@@ -71,6 +71,24 @@ public class PathResolver {
         }
 
         return new RouteResolution(null, null, false, null, null);
+    }
+
+    private static String collapseSlashes(String path) {
+        StringBuilder sb = new StringBuilder(path.length());
+        boolean previousSlash = false;
+        for (int i = 0; i < path.length(); i++) {
+            char c = path.charAt(i);
+            if (c == '/') {
+                if (!previousSlash) {
+                    sb.append(c);
+                }
+                previousSlash = true;
+            } else {
+                sb.append(c);
+                previousSlash = false;
+            }
+        }
+        return sb.toString();
     }
 
     private static String findLocalRouteKey(String matchingPath, RouteRegistry registry) {

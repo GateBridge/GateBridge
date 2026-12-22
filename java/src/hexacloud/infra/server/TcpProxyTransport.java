@@ -1,12 +1,16 @@
 package hexacloud.infra.server;
 
 import hexacloud.core.cluster.Cluster;
+import hexacloud.core.config.ClusterConfig;
 import hexacloud.core.model.NodeStatus;
+import hexacloud.core.model.RoutingProtocol;
 import hexacloud.core.model.ServerNode;
+import hexacloud.core.server.PerformanceProfile;
 import hexacloud.core.server.ServerTransport;
 import hexacloud.core.server.TransportState;
 import hexacloud.core.server.connection.ConnectionContext;
 import hexacloud.core.server.connection.ConnectionContextImpl;
+import hexacloud.core.server.connection.ConnectionIds;
 import hexacloud.core.server.connection.ConnectionRegistry;
 import hexacloud.core.server.filter.HttpFilter;
 import hexacloud.core.server.route.RouteRegistry;
@@ -20,13 +24,12 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.stream.Collectors;
 
 /**
  * Concrete Layer 4 (Network Level) TCP Proxy Implementation of ServerTransport.
@@ -35,22 +38,40 @@ import java.util.stream.Collectors;
  */
 public class TcpProxyTransport implements ServerTransport {
 
+    private static final int MAX_POOL_SIZE = 512;
+    private static final int TUNNEL_BUFFER_SIZE = 8192;
+    private static final int ACCEPT_RETRY_DELAY_MS = 50;
+    private static final long NO_NODE_LOG_INTERVAL_MS = 5000L;
+
     private final Object lifecycleLock = new Object();
     private volatile TransportState state = TransportState.NEW;
     private volatile ServerSocket serverSocket;
     private volatile ConnectionRegistry connectionRegistry;
     private final AtomicInteger roundRobinIndex = new AtomicInteger(0);
     private final Set<Socket> activeSockets = ConcurrentHashMap.newKeySet();
-    private static final int MAX_POOL_SIZE = 512;
-    private static final java.util.concurrent.atomic.AtomicInteger POOL_SIZE = new java.util.concurrent.atomic.AtomicInteger(0);
-    private static final java.util.concurrent.ConcurrentLinkedQueue<byte[]> BUFFER_POOL = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private final AtomicInteger activeConnections = new AtomicInteger(0);
+    private final AtomicLong lastNoNodeLogMs = new AtomicLong(0L);
+    private static final AtomicInteger POOL_SIZE = new AtomicInteger(0);
+    private static final java.util.concurrent.ConcurrentLinkedQueue<byte[]> BUFFER_POOL =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
 
     private volatile int tcpSoTimeout = 30000;
     private volatile boolean tcpKeepAlive = true;
+    private volatile PerformanceProfile performanceProfile = PerformanceProfile.STANDARD;
+    private volatile Integer configuredMaxConnections;
+    private volatile int connectMaxAttempts;
 
     @Override
     public void setConnectionRegistry(ConnectionRegistry registry) {
         this.connectionRegistry = registry;
+    }
+
+    @Override
+    public void setPerformanceProfile(PerformanceProfile profile) {
+        if (profile != null) {
+            this.performanceProfile = profile;
+            hexacloud.core.utils.network.HttpClientPoolConfig.applyProfile(profile);
+        }
     }
 
     public void setSoTimeout(int timeoutMs) {
@@ -66,16 +87,25 @@ public class TcpProxyTransport implements ServerTransport {
         this.tcpKeepAlive = enabled;
     }
 
-    private void configureSocket(Socket socket) {
-        try {
-            socket.setTcpNoDelay(true);
-            socket.setKeepAlive(tcpKeepAlive);
-            if (tcpSoTimeout > 0) {
-                socket.setSoTimeout(tcpSoTimeout);
+    private int effectiveMaxConnections() {
+        return SocketConfigurer.effectiveMaxConnections(configuredMaxConnections, performanceProfile);
+    }
+
+    private boolean reserveConnection() {
+        int cap = effectiveMaxConnections();
+        if (cap <= 0) {
+            activeConnections.incrementAndGet();
+            return true;
+        }
+        while (true) {
+            int current = activeConnections.get();
+            if (current >= cap) {
+                return false;
             }
-            socket.setReceiveBufferSize(65536);
-            socket.setSendBufferSize(65536);
-        } catch (Exception ignored) {}
+            if (activeConnections.compareAndSet(current, current + 1)) {
+                return true;
+            }
+        }
     }
 
     @Override
@@ -87,7 +117,9 @@ public class TcpProxyTransport implements ServerTransport {
             state = TransportState.STARTING;
             DebugUtils.info("TcpProxyTransport starting to listen on port " + port);
             try {
-                ServerSocket bound = new ServerSocket(port);
+                configuredMaxConnections = SocketConfigurer.optionalIntProperty("gatebridge.tcp.max.connections");
+                connectMaxAttempts = Math.max(0, SocketConfigurer.intProperty("gatebridge.tcp.connect.maxAttempts", 0));
+                ServerSocket bound = SocketConfigurer.openServerSocket(port);
                 this.serverSocket = bound;
                 state = TransportState.RUNNING;
                 Thread listener = new Thread(() -> serverListen(bound, port, clusters),
@@ -108,17 +140,33 @@ public class TcpProxyTransport implements ServerTransport {
             while (state == TransportState.RUNNING && !serverSocket.isClosed()) {
                 try {
                     Socket clientSocket = serverSocket.accept();
-                    configureSocket(clientSocket);
-                    activeSockets.add(clientSocket);
-                    ThreadManager.startVirtual("TcpProxy-Client-" + clientSocket.getRemoteSocketAddress(),
-                            () -> handleConnection(clientSocket, clusters));
+                    if (!reserveConnection()) {
+                        closeQuietly(clientSocket);
+                        DebugUtils.error("TcpProxyTransport: connection cap reached on port " + port + "; rejecting client.");
+                        continue;
+                    }
+                    try {
+                        SocketConfigurer.configureClientSocket(clientSocket, tcpKeepAlive, tcpSoTimeout);
+                        activeSockets.add(clientSocket);
+                        String threadName = "TcpProxy-Client-" + clientSocket.getRemoteSocketAddress();
+                        ThreadManager.startVirtual(threadName, () -> {
+                            try {
+                                handleConnection(clientSocket, clusters);
+                            } finally {
+                                activeConnections.decrementAndGet();
+                            }
+                        });
+                    } catch (RuntimeException spawnFailure) {
+                        activeConnections.decrementAndGet();
+                        activeSockets.remove(clientSocket);
+                        closeQuietly(clientSocket);
+                        DebugUtils.error("TcpProxyTransport: failed to start client handler", spawnFailure);
+                    }
                 } catch (IOException ex) {
                     if (state == TransportState.RUNNING && !serverSocket.isClosed()) {
                         DebugUtils.error("TcpProxyTransport transient error accepting connection on port " + port, ex);
-                        try {
-                            Thread.sleep(50);
-                        } catch (InterruptedException ie) {
-                            Thread.currentThread().interrupt();
+                        SocketConfigurer.sleepAfterAcceptError(ACCEPT_RETRY_DELAY_MS);
+                        if (Thread.currentThread().isInterrupted()) {
                             break;
                         }
                     } else {
@@ -141,58 +189,106 @@ public class TcpProxyTransport implements ServerTransport {
         }
     }
 
+    private static final class NodeTarget {
+        final ServerNode node;
+        final Cluster cluster;
+
+        NodeTarget(ServerNode node, Cluster cluster) {
+            this.node = node;
+            this.cluster = cluster;
+        }
+    }
+
     private void handleConnection(Socket clientSocket, List<Cluster> clusters) {
         ConnectionContext ctx = null;
-        if (connectionRegistry != null) {
-            String remoteAddr = clientSocket.getRemoteSocketAddress() != null
-                    ? clientSocket.getRemoteSocketAddress().toString()
-                    : (clientSocket.getInetAddress() != null ? clientSocket.getInetAddress().getHostAddress() : "unknown");
-            ctx = new ConnectionContextImpl(
-                    UUID.randomUUID().toString(),
-                    "TCP",
-                    remoteAddr,
-                    () -> closeQuietly(clientSocket)
-            );
-            connectionRegistry.registerConnection(ctx);
-        }
-
         Socket nodeSocket = null;
         try {
-            // Collect all ONLINE TCP nodes across all clusters
-            List<ServerNode> activeNodes = clusters.stream()
-                    .filter(c -> c != null && c.getRoutingMode() != Cluster.RoutingMode.TELEMETRY_ONLY)
-                    .flatMap(c -> c.getCluster().stream())
-                    .filter(n -> n != null && n.status() == NodeStatus.ONLINE
-                              && n.routingProtocol() == hexacloud.core.model.RoutingProtocol.TCP)
-                    .collect(Collectors.toList());
+            // One pass over the cluster snapshots: collect eligible TCP nodes together
+            // with their owning cluster. No streams and no second cluster scan.
+            List<NodeTarget> eligible = new ArrayList<>();
+            if (clusters != null) {
+                for (int cIdx = 0; cIdx < clusters.size(); cIdx++) {
+                    Cluster cluster = clusters.get(cIdx);
+                    if (cluster == null || cluster.getRoutingMode() == Cluster.RoutingMode.TELEMETRY_ONLY) {
+                        continue;
+                    }
+                    List<ServerNode> nodes = cluster.getClusterSnapshot();
+                    for (int i = 0; i < nodes.size(); i++) {
+                        ServerNode node = nodes.get(i);
+                        if (node != null && node.status() == NodeStatus.ONLINE
+                                && node.routingProtocol() == RoutingProtocol.TCP) {
+                            eligible.add(new NodeTarget(node, cluster));
+                        }
+                    }
+                }
+            }
 
-            if (activeNodes.isEmpty()) {
-                DebugUtils.info("TcpProxyTransport: No active TCP nodes available.");
+            if (eligible.isEmpty()) {
+                logNoNodeRateLimited();
                 return;
             }
 
-            // Thread-safe Round-Robin node selection
-            int index = (roundRobinIndex.getAndIncrement() & Integer.MAX_VALUE) % activeNodes.size();
-            ServerNode selectedNode = activeNodes.get(index);
+            if (connectionRegistry != null) {
+                String remoteAddr = clientSocket.getRemoteSocketAddress() != null
+                        ? clientSocket.getRemoteSocketAddress().toString()
+                        : (clientSocket.getInetAddress() != null ? clientSocket.getInetAddress().getHostAddress() : "unknown");
+                ctx = new ConnectionContextImpl(
+                        ConnectionIds.next(),
+                        "TCP",
+                        remoteAddr,
+                        () -> closeQuietly(clientSocket)
+                );
+                connectionRegistry.registerConnection(ctx);
+            }
 
-            String targetHost = selectedNode.getHostWithoutProtocol();
-            int targetPort = selectedNode.port();
+            int count = eligible.size();
+            int start = (roundRobinIndex.getAndIncrement() & Integer.MAX_VALUE) % count;
+            int maxAttempts = count;
+            if (connectMaxAttempts > 0 && connectMaxAttempts < count) {
+                maxAttempts = connectMaxAttempts;
+            }
 
-            // Connect to backend node and measure latency
-            long startNanos = System.nanoTime();
-            int timeout = 5000;
-            nodeSocket = new Socket();
-            configureSocket(nodeSocket);
-            nodeSocket.connect(new InetSocketAddress(targetHost, targetPort), timeout);
-            long latencyMs = (System.nanoTime() - startNanos) / 1_000_000L;
-
-            // Update passive telemetry & latency metric on the owning cluster
-            selectedNode.setLatencyMs((int) latencyMs);
-            for (Cluster c : clusters) {
-                if (c.getCluster().stream().anyMatch(n -> n != null && n.getId().equals(selectedNode.getId()))) {
-                    c.updateTelemetryServer(selectedNode.host(), selectedNode.port(), null, null, null, (int) latencyMs, null);
-                    break;
+            Exception lastConnectFailure = null;
+            for (int attempt = 0; attempt < maxAttempts; attempt++) {
+                NodeTarget target = eligible.get((start + attempt) % count);
+                ServerNode candidate = target.node;
+                String targetHost = candidate.getHostWithoutProtocol();
+                int targetPort = candidate.port();
+                int timeout = target.cluster != null ? target.cluster.getTimeoutMs() : ClusterConfig.DEFAULT_CONNECT_TIMEOUT_MS;
+                if (timeout <= 0) {
+                    timeout = ClusterConfig.DEFAULT_CONNECT_TIMEOUT_MS;
                 }
+
+                long startNanos = System.nanoTime();
+                Socket candidateSocket = new Socket();
+                try {
+                    SocketConfigurer.configureBackendSocket(candidateSocket, tcpKeepAlive, tcpSoTimeout);
+                    candidateSocket.connect(new InetSocketAddress(targetHost, targetPort), timeout);
+                    long latencyMs = (System.nanoTime() - startNanos) / 1_000_000L;
+
+                    if (target.cluster != null) {
+                        target.cluster.reportNodeSuccess(candidate.getId());
+                    }
+                    candidate.setLatencyMs((int) latencyMs);
+
+                    nodeSocket = candidateSocket;
+                    break;
+                } catch (Exception connectFailure) {
+                    lastConnectFailure = connectFailure;
+                    closeQuietly(candidateSocket);
+                    if (target.cluster != null) {
+                        target.cluster.reportNodeFailure(candidate.getId(), connectFailure);
+                    }
+                    DebugUtils.error("TcpProxyTransport: failed to connect to node " + candidate.getId()
+                            + " (" + targetHost + ":" + targetPort + "), trying next eligible node", connectFailure);
+                }
+            }
+
+            if (nodeSocket == null) {
+                if (lastConnectFailure != null) {
+                    throw lastConnectFailure;
+                }
+                throw new IOException("No TCP backend node could be connected");
             }
 
             activeSockets.add(nodeSocket);
@@ -243,12 +339,14 @@ public class TcpProxyTransport implements ServerTransport {
         }
     }
 
-    private void tunnel(InputStream in, OutputStream out, Socket inSocket, Socket outSocket) {
-        tunnel(in, out, inSocket, outSocket, null);
-    }
-
-    private void tunnel(InputStream in, OutputStream out, Socket inSocket, Socket outSocket, ConnectionContext ctx) {
-        tunnel(in, out, inSocket, outSocket, ctx, null, 0);
+    private void logNoNodeRateLimited() {
+        long now = System.currentTimeMillis();
+        long last = lastNoNodeLogMs.get();
+        if (last == 0L || now - last >= NO_NODE_LOG_INTERVAL_MS) {
+            if (lastNoNodeLogMs.compareAndSet(last, now)) {
+                DebugUtils.info("TcpProxyTransport: No active TCP nodes available.");
+            }
+        }
     }
 
     private void tunnel(InputStream in, OutputStream out, Socket inSocket, Socket outSocket,
@@ -257,7 +355,7 @@ public class TcpProxyTransport implements ServerTransport {
         if (buffer != null) {
             POOL_SIZE.decrementAndGet();
         } else {
-            buffer = new byte[8192];
+            buffer = new byte[TUNNEL_BUFFER_SIZE];
         }
         try {
             while (true) {
@@ -282,7 +380,6 @@ public class TcpProxyTransport implements ServerTransport {
                 }
                 if (bytesRead > 0) {
                     out.write(buffer, 0, bytesRead);
-                    out.flush();
                     if (lastActivityNanos != null) {
                         lastActivityNanos.set(System.nanoTime());
                     }

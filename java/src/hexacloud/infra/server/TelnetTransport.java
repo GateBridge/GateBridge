@@ -1,24 +1,29 @@
 package hexacloud.infra.server;
 
-import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStreamReader;
+import java.io.InputStream;
 import java.io.PrintWriter;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
-import java.util.List;
-import hexacloud.core.server.filter.HttpFilter;
 
+import hexacloud.core.server.PerformanceProfile;
 import hexacloud.core.server.ServerTransport;
 import hexacloud.core.server.TransportState;
 import hexacloud.core.server.connection.ConnectionContext;
 import hexacloud.core.server.connection.ConnectionContextImpl;
+import hexacloud.core.server.connection.ConnectionIds;
 import hexacloud.core.server.connection.ConnectionRegistry;
+import hexacloud.core.server.filter.HttpFilter;
 import hexacloud.core.server.route.RouteRegistry;
 import hexacloud.core.utils.common.DebugUtils;
 import hexacloud.core.utils.concurrent.ThreadManager;
@@ -29,12 +34,23 @@ import hexacloud.core.utils.concurrent.ThreadManager;
  */
 public class TelnetTransport implements ServerTransport {
 
+    private static final int DEFAULT_READ_TIMEOUT_MS = 30000;
+    private static final int DEFAULT_MAX_LINE_LENGTH = 8192;
+    private static final int ACCEPT_RETRY_DELAY_MS = 50;
+    private static final long CAP_LOG_INTERVAL_MS = 5000L;
+
     private final Object lifecycleLock = new Object();
     private volatile TransportState state = TransportState.NEW;
     private volatile ServerSocket serverSocket;
     private volatile ConnectionRegistry connectionRegistry;
     private volatile ExecutorService threadPool;
+    private volatile PerformanceProfile performanceProfile = PerformanceProfile.STANDARD;
+    private volatile Integer configuredMaxConnections;
+    private volatile int maxLineLength = DEFAULT_MAX_LINE_LENGTH;
+    private volatile int readTimeoutMs = DEFAULT_READ_TIMEOUT_MS;
     private final Set<Socket> activeSockets = ConcurrentHashMap.newKeySet();
+    private final AtomicInteger activeConnections = new AtomicInteger(0);
+    private final java.util.concurrent.atomic.AtomicLong lastCapLogMs = new java.util.concurrent.atomic.AtomicLong(0L);
 
     @Override
     public void setConnectionRegistry(ConnectionRegistry registry) {
@@ -42,7 +58,42 @@ public class TelnetTransport implements ServerTransport {
     }
 
     @Override
-    public void listen(int port, RouteRegistry registry, java.util.List<hexacloud.core.cluster.Cluster> clusters, List<HttpFilter> customFilters) {
+    public void setPerformanceProfile(PerformanceProfile profile) {
+        if (profile != null) {
+            this.performanceProfile = profile;
+        }
+    }
+
+    @Override
+    public void setIdleTimeout(int timeoutMs) {
+        if (timeoutMs > 0) {
+            this.readTimeoutMs = timeoutMs;
+        }
+    }
+
+    private int effectiveMaxConnections() {
+        return SocketConfigurer.effectiveMaxConnections(configuredMaxConnections, performanceProfile);
+    }
+
+    private boolean reserveConnection() {
+        int cap = effectiveMaxConnections();
+        if (cap <= 0) {
+            activeConnections.incrementAndGet();
+            return true;
+        }
+        while (true) {
+            int current = activeConnections.get();
+            if (current >= cap) {
+                return false;
+            }
+            if (activeConnections.compareAndSet(current, current + 1)) {
+                return true;
+            }
+        }
+    }
+
+    @Override
+    public void listen(int port, RouteRegistry registry, List<hexacloud.core.cluster.Cluster> clusters, List<HttpFilter> customFilters) {
         synchronized (lifecycleLock) {
             if (state == TransportState.RUNNING || state == TransportState.STARTING) {
                 return;
@@ -51,8 +102,13 @@ public class TelnetTransport implements ServerTransport {
             DebugUtils.info("Telnet Transport starting to listen on port " + port);
             hexacloud.core.cluster.Cluster defaultCluster = clusters != null && !clusters.isEmpty() ? clusters.get(0) : null;
             try {
-                int backlog = Integer.getInteger("gatebridge.socket.backlog", 1024);
-                ServerSocket bound = new ServerSocket(port, backlog);
+                configuredMaxConnections = SocketConfigurer.optionalIntProperty("gatebridge.telnet.max.connections");
+                maxLineLength = Math.max(64, SocketConfigurer.intProperty("gatebridge.telnet.maxLineLength", DEFAULT_MAX_LINE_LENGTH));
+                Integer readTimeoutProp = SocketConfigurer.optionalIntProperty("gatebridge.telnet.readTimeoutMs");
+                if (readTimeoutProp != null && readTimeoutProp > 0) {
+                    readTimeoutMs = readTimeoutProp;
+                }
+                ServerSocket bound = SocketConfigurer.openServerSocket(port);
                 this.serverSocket = bound;
                 this.threadPool = ThreadManager.newVirtualThreadPool();
                 state = TransportState.RUNNING;
@@ -80,12 +136,44 @@ public class TelnetTransport implements ServerTransport {
             while (state == TransportState.RUNNING && !serverSocket.isClosed()) {
                 try {
                     Socket socket = serverSocket.accept();
-                    activeSockets.add(socket);
-                    DebugUtils.info("Telnet Transport accepted new connection from " + socket.getRemoteSocketAddress());
-                    pool.execute(() -> conn(socket, registry, cluster));
+                    if (!reserveConnection()) {
+                        closeQuietly(socket);
+                        logCapRateLimited(port);
+                        continue;
+                    }
+                    try {
+                        SocketConfigurer.configureClientSocket(socket, true, readTimeoutMs);
+                        activeSockets.add(socket);
+                        DebugUtils.info("Telnet Transport accepted new connection from " + socket.getRemoteSocketAddress());
+                        pool.execute(() -> {
+                            try {
+                                conn(socket, registry, cluster);
+                            } finally {
+                                activeConnections.decrementAndGet();
+                            }
+                        });
+                    } catch (RejectedExecutionException rejected) {
+                        activeConnections.decrementAndGet();
+                        activeSockets.remove(socket);
+                        closeQuietly(socket);
+                        if (state == TransportState.RUNNING) {
+                            DebugUtils.error("Telnet Transport rejected connection because executor is shut down", rejected);
+                        } else {
+                            break;
+                        }
+                    } catch (RuntimeException runtimeFailure) {
+                        activeConnections.decrementAndGet();
+                        activeSockets.remove(socket);
+                        closeQuietly(socket);
+                        DebugUtils.error("Telnet Transport failed to prepare accepted connection", runtimeFailure);
+                    }
                 } catch (IOException ex) {
                     if (state == TransportState.RUNNING && !serverSocket.isClosed()) {
                         DebugUtils.error("Telnet Transport failed to accept connection on port " + port, ex);
+                        SocketConfigurer.sleepAfterAcceptError(ACCEPT_RETRY_DELAY_MS);
+                        if (Thread.currentThread().isInterrupted()) {
+                            break;
+                        }
                     } else {
                         break;
                     }
@@ -106,6 +194,16 @@ public class TelnetTransport implements ServerTransport {
         }
     }
 
+    private void logCapRateLimited(int port) {
+        long now = System.currentTimeMillis();
+        long last = lastCapLogMs.get();
+        if (last == 0L || now - last >= CAP_LOG_INTERVAL_MS) {
+            if (lastCapLogMs.compareAndSet(last, now)) {
+                DebugUtils.error("Telnet Transport connection cap reached on port " + port + "; closing excess connection.");
+            }
+        }
+    }
+
     private void conn(Socket socket, RouteRegistry registry, hexacloud.core.cluster.Cluster cluster) {
         ConnectionContext ctx = null;
         if (connectionRegistry != null) {
@@ -113,42 +211,37 @@ public class TelnetTransport implements ServerTransport {
                     ? socket.getRemoteSocketAddress().toString()
                     : (socket.getInetAddress() != null ? socket.getInetAddress().getHostAddress() : "unknown");
             ctx = new ConnectionContextImpl(
-                    UUID.randomUUID().toString(),
+                    ConnectionIds.next(),
                     "TELNET",
                     remoteAddr,
-                    () -> {
-                        try {
-                            socket.close();
-                        } catch (IOException ignored) {}
-                    }
+                    () -> closeQuietly(socket)
             );
             connectionRegistry.registerConnection(ctx);
         }
 
         try {
-            BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()));
             PrintWriter out = new PrintWriter(socket.getOutputStream(), true);
             String clientIp = socket.getInetAddress().getHostAddress();
 
-            String line = in.readLine();
+            String line = readBoundedLine(socket.getInputStream(), maxLineLength);
             if (connectionRegistry != null && ctx != null && line != null) {
                 connectionRegistry.touchConnection(ctx);
             }
-            if(line == null || line.trim().isEmpty()) {
+            if (line == null || line.trim().isEmpty()) {
                 DebugUtils.info("Telnet received empty connection request from " + socket.getRemoteSocketAddress());
                 return;
             }
 
             DebugUtils.info("Telnet received raw command line: '" + line + "'");
 
-            String[] tokens = line.split(" ", 3);
+            String[] tokens = splitTokens(line, 3);
             String command;
             String args;
 
             hexacloud.core.cluster.Cluster targetCluster = cluster;
             RouteRegistry targetRegistry = registry;
 
-            if(tokens.length >= 2) {
+            if (tokens.length >= 2) {
                 String token = tokens[0];
                 for (hexacloud.core.cluster.Cluster c : hexacloud.core.cluster.ClusterRegistry.getInstance().getClusters()) {
                     if (token.equals(c.getSecret())) {
@@ -159,23 +252,23 @@ public class TelnetTransport implements ServerTransport {
                 }
             }
 
-            if(!targetCluster.isIpAllowed(clientIp)) {
+            if (!targetCluster.isIpAllowed(clientIp)) {
                 out.println("ERROR: IP not allowed");
                 return;
             }
 
-            if(!targetCluster.checkRateLimit(clientIp)) {
+            if (!targetCluster.checkRateLimit(clientIp)) {
                 out.println("ERROR: Too many requests");
                 return;
             }
 
-            if(targetCluster.isRequireToken()) {
-                if(tokens.length < 2) {
+            if (targetCluster.isRequireToken()) {
+                if (tokens.length < 2) {
                     out.println("ERROR: Authentication required");
                     return;
                 }
                 String token = tokens[0];
-                if(!targetCluster.authenticate(token)) {
+                if (!targetCluster.authenticate(token)) {
                     out.println("ERROR: Unauthorized");
                     return;
                 }
@@ -189,7 +282,7 @@ public class TelnetTransport implements ServerTransport {
 
             BiConsumer<String, PrintWriter> handler = targetRegistry.getRoutes().get(command);
 
-            if(handler == null) {
+            if (handler == null) {
                 DebugUtils.error("Telnet: Unknown command '" + command + "' received from client.");
                 out.println("Unknown command " + command);
                 return;
@@ -199,7 +292,7 @@ public class TelnetTransport implements ServerTransport {
             handler.accept(args, out);
             DebugUtils.info("Telnet: Successfully completed request handler for command '" + command + "'");
 
-        } catch(Exception ex) {
+        } catch (Exception ex) {
             if (connectionRegistry != null && ctx != null) {
                 connectionRegistry.notifyError(ctx, ex);
             }
@@ -209,10 +302,77 @@ public class TelnetTransport implements ServerTransport {
                 connectionRegistry.unregisterConnection(ctx);
             }
             activeSockets.remove(socket);
+            closeQuietly(socket);
+        }
+    }
+
+    /**
+     * Reads a single line using a hard byte limit so a client cannot grow memory
+     * without bound by never sending a newline.
+     */
+    private static String readBoundedLine(InputStream in, int maxBytes) throws IOException {
+        byte[] chunk = new byte[1024];
+        ByteArrayOutputStream line = new ByteArrayOutputStream(Math.min(128, maxBytes));
+        boolean sawAny = false;
+        while (true) {
+            int n = in.read(chunk, 0, chunk.length);
+            if (n == -1) {
+                return sawAny ? decodeLine(line) : null;
+            }
+            sawAny = true;
+            for (int i = 0; i < n; i++) {
+                byte byteVal = chunk[i];
+                if (byteVal == '\n') {
+                    return decodeLine(line);
+                }
+                if (line.size() >= maxBytes) {
+                    throw new IOException("Telnet command line exceeds maximum length of " + maxBytes + " bytes");
+                }
+                line.write(byteVal);
+            }
+        }
+    }
+
+    private static String decodeLine(ByteArrayOutputStream line) {
+        byte[] bytes = line.toByteArray();
+        int len = bytes.length;
+        if (len > 0 && bytes[len - 1] == '\r') {
+            len--;
+        }
+        return new String(bytes, 0, len, StandardCharsets.UTF_8);
+    }
+
+    private static String[] splitTokens(String line, int maxTokens) {
+        int len = line.length();
+        String[] tokens = new String[maxTokens];
+        int count = 0;
+        int pos = 0;
+        while (count < maxTokens - 1) {
+            while (pos < len && line.charAt(pos) == ' ') pos++;
+            if (pos >= len) break;
+            int start = pos;
+            while (pos < len && line.charAt(pos) != ' ') pos++;
+            tokens[count++] = line.substring(start, pos);
+        }
+        if (count < maxTokens) {
+            while (pos < len && line.charAt(pos) == ' ') pos++;
+            if (pos < len) {
+                tokens[count++] = line.substring(pos);
+            }
+        }
+        if (count == 0) {
+            return new String[0];
+        }
+        String[] result = new String[count];
+        System.arraycopy(tokens, 0, result, 0, count);
+        return result;
+    }
+
+    private void closeQuietly(Socket socket) {
+        if (socket != null && !socket.isClosed()) {
             try {
                 socket.close();
-            } catch(IOException ex) {
-                DebugUtils.error("Failed to close client socket", ex);
+            } catch (IOException ignored) {
             }
         }
     }
@@ -235,10 +395,7 @@ public class TelnetTransport implements ServerTransport {
                 }
             }
             for (Socket socket : activeSockets) {
-                try {
-                    socket.close();
-                } catch (IOException ignored) {
-                }
+                closeQuietly(socket);
             }
             activeSockets.clear();
             ExecutorService pool = this.threadPool;

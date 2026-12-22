@@ -299,7 +299,9 @@ public class ServerManager implements ServerOperations {
 
         if(telnetEnabled) {
             ServerTransport telnet = new TelnetTransport();
+            telnet.setPerformanceProfile(this.performanceProfile);
             telnet.setConnectionRegistry(this.connectionRegistry);
+            telnet.setIdleTimeout(this.tcpSoTimeout);
             telnet.listen(port, routeRegistry, clusters, customFilters);
             activeTransports.add(telnet);
         }
@@ -325,6 +327,7 @@ public class ServerManager implements ServerOperations {
         
         if(wsEnabled) {
             ServerTransport ws = new WsTransport();
+            ws.setPerformanceProfile(this.performanceProfile);
             ws.setConnectionRegistry(this.connectionRegistry);
             ws.setIdleTimeout(this.wsIdleTimeoutMs);
             // WS runs on port + WS_PORT_OFFSET
@@ -334,6 +337,7 @@ public class ServerManager implements ServerOperations {
 
         if(tcpProxyEnabled) {
             TcpProxyTransport tcpProxy = new TcpProxyTransport();
+            tcpProxy.setPerformanceProfile(this.performanceProfile);
             tcpProxy.setSoTimeout(this.tcpSoTimeout);
             tcpProxy.setIdleTimeout(this.tcpSoTimeout);
             tcpProxy.setKeepAlive(this.tcpKeepAlive);

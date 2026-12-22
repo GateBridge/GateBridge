@@ -9,6 +9,7 @@ public class ServerNode {
     private final String id;
     private final String name;
     private final String host;
+    private final String hostWithoutProtocol;
     private final int port;
     private final NodeStatus status;
     private final boolean isExternal;
@@ -22,10 +23,10 @@ public class ServerNode {
     private final int consecutiveFailures;
     private final int consecutiveSuccesses;
 
-    private int latencyMs = 0;
-    private double cpuUsage = 0.0;
-    private double ramUsage = 0.0;
-    private String runtime = "";
+    private volatile int latencyMs = 0;
+    private volatile double cpuUsage = 0.0;
+    private volatile double ramUsage = 0.0;
+    private volatile String runtime = "";
 
     /**
      * Primary constructor including consecutive failure/success tracking counters.
@@ -36,6 +37,7 @@ public class ServerNode {
                       int consecutiveFailures, int consecutiveSuccesses) {
         this.name = name != null && !name.isEmpty() ? name : (host + ":" + port);
         this.host = host;
+        this.hostWithoutProtocol = normalizeHost(host);
         this.port = port;
         this.status = status;
         this.isExternal = isExternal;
@@ -412,8 +414,33 @@ public class ServerNode {
      * Returns the host string without its protocol/scheme prefix (e.g. "localhost" instead of "http://localhost").
      */
     public String getHostWithoutProtocol() {
-        if (host == null) return "";
-        return host.replaceAll("^[a-zA-Z]+://", "");
+        return hostWithoutProtocol;
+    }
+
+    /**
+     * Normalizes a host by removing an optional alphabetic URI scheme prefix
+     * (e.g. {@code "http://localhost"} -> {@code "localhost"}) without using
+     * regular expressions. The result is precomputed per {@code ServerNode}.
+     */
+    public static String normalizeHost(String host) {
+        if (host == null) {
+            return "";
+        }
+        int schemeEnd = host.indexOf("://");
+        if (schemeEnd > 0) {
+            boolean alphabeticScheme = true;
+            for (int i = 0; i < schemeEnd; i++) {
+                char c = host.charAt(i);
+                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) {
+                    alphabeticScheme = false;
+                    break;
+                }
+            }
+            if (alphabeticScheme) {
+                return host.substring(schemeEnd + 3);
+            }
+        }
+        return host;
     }
 
     public String getId() {

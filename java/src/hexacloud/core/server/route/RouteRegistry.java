@@ -4,6 +4,7 @@ import java.io.PrintWriter;
 import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 
 import hexacloud.core.utils.common.DebugUtils;
@@ -21,9 +22,16 @@ public class RouteRegistry {
         this.name = name;
     }
 
-    private final java.util.Set<String> publicRoutes = java.util.concurrent.ConcurrentHashMap.newKeySet();
-    private final java.util.Set<String> fastPathRoutes = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final java.util.Set<String> publicRoutes = ConcurrentHashMap.newKeySet();
+    private final java.util.Set<String> fastPathRoutes = ConcurrentHashMap.newKeySet();
+    private final Map<String, String> routeContentTypes = new ConcurrentHashMap<>();
     private final java.util.List<RouteRule> routeRules = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private static final java.util.Set<String> ADMIN_ROUTES = java.util.Collections.unmodifiableSet(
+            new java.util.HashSet<>(java.util.Arrays.asList(
+                    "/V1/GET_NODES", "/V1/GET_NODES_JSON", "/V1/GET_CLUSTERS_JSON",
+                    "/V1/REGISTER", "/V1/TELEMETRY", "/V1/DEREGISTER", "/V1/LIST_CLUSTERS",
+                    "/V1/CREATE_CLUSTER", "/V1/GET_CLUSTER_CONFIG", "/V1/GET_GLOBAL_CONFIG",
+                    "/V1/SET_ALLOWED_IPS", "/V1/SET_TIMEOUT")));
 
     public void addRouteRule(RouteRule rule) {
         if (rule != null) {
@@ -41,26 +49,63 @@ public class RouteRegistry {
 
     public boolean isRoutePublic(String routeName) {
         if (routeName == null) return false;
+        if (publicRoutes.contains(routeName)) return true;
         return publicRoutes.contains(routeName.toUpperCase());
     }
 
     public boolean isRouteFastPath(String routeName) {
         if (routeName == null) return false;
+        if (fastPathRoutes.contains(routeName)) return true;
         return fastPathRoutes.contains(routeName.toUpperCase());
+    }
+
+    /**
+     * Returns the precomputed response content type for a registered route so
+     * the hot path does not upper-case route names per request.
+     */
+    public String getRouteContentType(String routeName) {
+        if (routeName == null) {
+            return "text/plain";
+        }
+        String contentType = routeContentTypes.get(routeName);
+        if (contentType != null) {
+            return contentType;
+        }
+        String upper = routeName.toUpperCase();
+        contentType = routeContentTypes.get(upper);
+        if (contentType != null) {
+            return contentType;
+        }
+        // Routes inserted directly through getRoutes() are not registered via
+        // annotations; compute once and cache the heuristic result.
+        contentType = computeRouteContentType(routeName);
+        routeContentTypes.putIfAbsent(routeName, contentType);
+        routeContentTypes.putIfAbsent(upper, contentType);
+        return contentType;
+    }
+
+    /**
+     * Computes the JSON vs text/plain classification for a route name once.
+     */
+    public static String computeRouteContentType(String routeName) {
+        if (routeName == null) {
+            return "text/plain";
+        }
+        String upper = routeName.toUpperCase();
+        if (upper.equals("/") || upper.endsWith("_JSON") || upper.endsWith("/HEALTH")) {
+            return "application/json; charset=utf-8";
+        }
+        return "text/plain";
     }
 
     public boolean isRouteAdmin(String routeName) {
         if (routeName == null) return false;
+        if (ADMIN_ROUTES.contains(routeName)) return true;
         String upper = routeName.toUpperCase();
         if (!upper.startsWith("/")) {
             upper = "/" + upper;
         }
-        return upper.equals("/V1/GET_NODES") || upper.equals("/V1/GET_NODES_JSON")
-            || upper.equals("/V1/GET_CLUSTERS_JSON") || upper.equals("/V1/REGISTER")
-            || upper.equals("/V1/TELEMETRY") || upper.equals("/V1/DEREGISTER")
-            || upper.equals("/V1/LIST_CLUSTERS") || upper.equals("/V1/CREATE_CLUSTER")
-            || upper.equals("/V1/GET_CLUSTER_CONFIG") || upper.equals("/V1/GET_GLOBAL_CONFIG")
-            || upper.equals("/V1/SET_ALLOWED_IPS") || upper.equals("/V1/SET_TIMEOUT");
+        return ADMIN_ROUTES.contains(upper);
     }
 
     public void registerController(RouteController controller) {
@@ -75,6 +120,11 @@ public class RouteRegistry {
                 String upperKey = pathKey.toUpperCase();
                 String lowerKey = pathKey.toLowerCase();
 
+                String routeContentType = computeRouteContentType(raw);
+                routeContentTypes.put(raw, routeContentType);
+                routeContentTypes.put(pathKey, routeContentType);
+                routeContentTypes.put(upperKey, routeContentType);
+                routeContentTypes.put(lowerKey, routeContentType);
                 if (mapping.isPublic()) {
                     publicRoutes.add(raw);
                     publicRoutes.add(pathKey);

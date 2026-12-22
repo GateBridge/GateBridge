@@ -2,6 +2,10 @@ package hexacloud.core.server.connection;
 
 /**
  * Listener interface for observing connection lifecycle events across server transports.
+ *
+ * <p><strong>Important:</strong> callbacks run synchronously on the transport I/O,
+ * tunneling or sweeper thread. Implementations must not block or perform slow I/O;
+ * offload any long-running work to another executor.</p>
  */
 public interface ConnectionLifecycleListener {
 

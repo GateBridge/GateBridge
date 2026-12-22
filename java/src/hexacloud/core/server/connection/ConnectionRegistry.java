@@ -8,6 +8,8 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import hexacloud.core.utils.common.DebugUtils;
 
@@ -16,8 +18,21 @@ import hexacloud.core.utils.common.DebugUtils;
  */
 public class ConnectionRegistry {
 
+    private static final long HEARTBEAT_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(1L);
+    private static final long LISTENER_ERROR_LOG_INTERVAL_MS = 1000L;
+
     private final ConcurrentMap<String, ConnectionContext> connections = new ConcurrentHashMap<>();
     private final List<ConnectionLifecycleListener> listeners = new CopyOnWriteArrayList<>();
+    private final AtomicLong lastListenerErrorLogMs = new AtomicLong(0L);
+
+    /**
+     * Returns true when at least one lifecycle listener is registered.
+     * Transports can use this to skip per-request context bookkeeping on the
+     * hot path when nobody is observing lifecycle events.
+     */
+    public boolean hasLifecycleListeners() {
+        return !listeners.isEmpty();
+    }
 
     /**
      * Adds a connection lifecycle listener.
@@ -119,28 +134,49 @@ public class ConnectionRegistry {
         if (connectionId == null) {
             return;
         }
-
         ConnectionContext ctx = connections.get(connectionId);
         if (ctx != null) {
-            ctx.touch();
-            for (ConnectionLifecycleListener listener : listeners) {
-                try {
-                    listener.onHeartbeat(ctx);
-                } catch (Throwable t) {
-                    DebugUtils.error("Error dispatching onHeartbeat for connection " + connectionId, t);
-                }
-            }
+            touchContext(ctx);
         }
     }
 
     /**
-     * Touches an active connection to refresh its last active timestamp and dispatches {@link ConnectionLifecycleListener#onHeartbeat(ConnectionContext)}.
+     * Touches an active connection directly (no map lookup) to refresh its last
+     * active timestamp and optionally dispatches
+     * {@link ConnectionLifecycleListener#onHeartbeat(ConnectionContext)} at most
+     * once per second per connection.
      *
      * @param context the connection context to touch
      */
     public void touchConnection(ConnectionContext context) {
         if (context != null) {
-            touchConnection(context.getConnectionId());
+            touchContext(context);
+        }
+    }
+
+    private void touchContext(ConnectionContext ctx) {
+        ctx.touch();
+        if (listeners.isEmpty() || !ctx.isAlive()) {
+            return;
+        }
+        long now = System.nanoTime();
+        if (!ctx.tryHeartbeat(now, HEARTBEAT_INTERVAL_NANOS)) {
+            return;
+        }
+        for (ConnectionLifecycleListener listener : listeners) {
+            try {
+                listener.onHeartbeat(ctx);
+            } catch (Throwable t) {
+                logListenerError("Error dispatching onHeartbeat for connection " + ctx.getConnectionId(), t);
+            }
+        }
+    }
+
+    private void logListenerError(String message, Throwable t) {
+        long now = System.currentTimeMillis();
+        long last = lastListenerErrorLogMs.get();
+        if (now - last >= LISTENER_ERROR_LOG_INTERVAL_MS && lastListenerErrorLogMs.compareAndSet(last, now)) {
+            DebugUtils.error(message, t);
         }
     }
 

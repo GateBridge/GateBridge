@@ -188,7 +188,10 @@ public class L4RoutingIT {
                     java.io.InputStream.class,
                     java.io.OutputStream.class,
                     Socket.class,
-                    Socket.class
+                    Socket.class,
+                    hexacloud.core.server.connection.ConnectionContext.class,
+                    java.util.concurrent.atomic.AtomicLong.class,
+                    int.class
             );
             tunnelMethod.setAccessible(true);
 
@@ -197,7 +200,7 @@ public class L4RoutingIT {
 
             java.io.ByteArrayInputStream in = new java.io.ByteArrayInputStream(new byte[0]);
             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-            tunnelMethod.invoke(transport, in, out, null, null);
+            tunnelMethod.invoke(transport, in, out, null, null, null, null, 0);
 
             assertEquals(0, pool.size(), "BUFFER_POOL size should remain 0");
             assertEquals(512, poolSize.get(), "POOL_SIZE should remain 512");

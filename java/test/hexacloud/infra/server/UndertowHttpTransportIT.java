@@ -4,6 +4,7 @@ import io.undertow.connector.ByteBufferPool;
 import io.undertow.server.DefaultByteBufferPool;
 import hexacloud.core.server.connection.ConnectionContext;
 import hexacloud.core.server.connection.ConnectionLifecycleListener;
+import hexacloud.core.server.connection.ConnectionIds;
 import hexacloud.core.server.connection.ConnectionRegistry;
 import hexacloud.core.server.route.RouteRegistry;
 import org.junit.jupiter.api.AfterEach;
@@ -25,12 +26,14 @@ public class UndertowHttpTransportIT {
     private String originalGeneratorProp;
     private String originalLifecycleProp;
     private String originalSinglePortProp;
+    private String originalFastPathProp;
 
     @BeforeEach
     public void setUp() {
         originalGeneratorProp = System.getProperty("gatebridge.connection.id.generator");
         originalLifecycleProp = System.getProperty("gatebridge.socket.lifecycle.enabled");
         originalSinglePortProp = System.getProperty("gatebridge.admin.legacy.singleport");
+        originalFastPathProp = System.getProperty("gatebridge.fastpath.enabled");
     }
 
     @AfterEach
@@ -52,6 +55,12 @@ public class UndertowHttpTransportIT {
         } else {
             System.clearProperty("gatebridge.admin.legacy.singleport");
         }
+        if (originalFastPathProp != null) {
+            System.setProperty("gatebridge.fastpath.enabled", originalFastPathProp);
+        } else {
+            System.clearProperty("gatebridge.fastpath.enabled");
+        }
+        ConnectionIds.reloadConfigurationForTests();
     }
 
     private int findFreePort() throws Exception {
@@ -64,6 +73,7 @@ public class UndertowHttpTransportIT {
     @Test
     public void testDefaultConnectionIdGeneratorIsAtomic() {
         System.clearProperty("gatebridge.connection.id.generator");
+        ConnectionIds.reloadConfigurationForTests();
         UndertowHttpTransport transport = new UndertowHttpTransport();
         String id1 = transport.generateConnectionId();
         String id2 = transport.generateConnectionId();
@@ -79,6 +89,7 @@ public class UndertowHttpTransportIT {
     @Test
     public void testExplicitAtomicConnectionIdGenerator() {
         System.setProperty("gatebridge.connection.id.generator", "atomic");
+        ConnectionIds.reloadConfigurationForTests();
         UndertowHttpTransport transport = new UndertowHttpTransport();
         String id = transport.generateConnectionId();
         
@@ -89,6 +100,7 @@ public class UndertowHttpTransportIT {
     @Test
     public void testExplicitUuidConnectionIdGenerator() {
         System.setProperty("gatebridge.connection.id.generator", "uuid");
+        ConnectionIds.reloadConfigurationForTests();
         UndertowHttpTransport transport = new UndertowHttpTransport();
         String id = transport.generateConnectionId();
         
@@ -252,6 +264,47 @@ public class UndertowHttpTransportIT {
         assertDoesNotThrow(() -> transport.setPerformanceProfile(hexacloud.core.server.PerformanceProfile.RESILIENT));
         assertDoesNotThrow(() -> transport.setPerformanceProfile(hexacloud.core.server.PerformanceProfile.MAX_PERFORMANCE));
         assertDoesNotThrow(() -> transport.setPerformanceProfile(hexacloud.core.server.PerformanceProfile.STANDARD));
+    }
+
+    public static class FastJsonController implements hexacloud.core.server.route.RouteController {
+        @hexacloud.core.server.route.RouteMapping(value = "/fast-json", fastPath = true)
+        public void fastJson(String args, java.io.PrintWriter out) {
+            out.print("{\"ok\":true}");
+        }
+    }
+
+    @Test
+    public void testFastPathRouteDetectsJsonContentType() throws Exception {
+        System.setProperty("gatebridge.fastpath.enabled", "true");
+        System.setProperty("gatebridge.admin.legacy.singleport", "true");
+
+        UndertowHttpTransport transport = new UndertowHttpTransport();
+        RouteRegistry routeRegistry = new RouteRegistry();
+        routeRegistry.registerController(new FastJsonController());
+        routeRegistry.getRoutes().put("/DIRECT_JSON", (args, writer) -> writer.print("{\"direct\":true}"));
+
+        int port = findFreePort();
+        transport.listen(port, routeRegistry, Collections.emptyList(), Collections.emptyList());
+        try {
+            HttpClient client = HttpClient.newHttpClient();
+            HttpResponse<String> fast = client.send(HttpRequest.newBuilder()
+                    .uri(URI.create("http://127.0.0.1:" + port + "/fast-json"))
+                    .GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, fast.statusCode());
+            assertEquals("{\"ok\":true}", fast.body());
+            assertTrue(fast.headers().firstValue("Content-Type").orElse("").startsWith("application/json"),
+                    "fast path JSON body must get application/json content type");
+
+            HttpResponse<String> direct = client.send(HttpRequest.newBuilder()
+                    .uri(URI.create("http://127.0.0.1:" + port + "/direct_json"))
+                    .GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, direct.statusCode());
+            assertEquals("{\"direct\":true}", direct.body());
+            assertTrue(direct.headers().firstValue("Content-Type").orElse("").startsWith("application/json"),
+                    "non-fast JSON body must also be detected without copying the body to a String");
+        } finally {
+            transport.stop();
+        }
     }
 
     @Test

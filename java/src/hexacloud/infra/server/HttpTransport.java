@@ -5,8 +5,7 @@ import java.io.PrintWriter;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiConsumer;
-
-import java.util.UUID;
+import java.util.concurrent.atomic.LongAdder;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
@@ -14,10 +13,12 @@ import com.sun.net.httpserver.HttpServer;
 
 import hexacloud.core.cluster.Cluster;
 import hexacloud.core.cluster.ClusterRegistry;
+import hexacloud.core.server.PerformanceProfile;
 import hexacloud.core.server.ServerTransport;
 import hexacloud.core.server.TransportState;
 import hexacloud.core.server.connection.ConnectionContext;
 import hexacloud.core.server.connection.ConnectionContextImpl;
+import hexacloud.core.server.connection.ConnectionIds;
 import hexacloud.core.server.connection.ConnectionRegistry;
 import hexacloud.core.server.filter.HttpFilter;
 import hexacloud.core.server.filter.HttpFilterChainImpl;
@@ -32,6 +33,7 @@ import hexacloud.core.server.route.RouteRegistry;
 import hexacloud.core.server.route.RouteResolution;
 import hexacloud.core.server.route.PathResolver;
 import hexacloud.core.utils.common.DebugUtils;
+import hexacloud.core.utils.common.FastUtf8PrintWriter;
 import hexacloud.core.utils.concurrent.ThreadManager;
 import hexacloud.infra.server.filter.HttpRequestImpl;
 import hexacloud.infra.server.filter.HttpResponseImpl;
@@ -51,7 +53,10 @@ public class HttpTransport implements ServerTransport {
     private final HttpErrorHandler errorHandler = new DefaultHttpErrorHandler();
     private volatile ReverseProxyService reverseProxyService;
 
-    private hexacloud.core.server.PerformanceProfile performanceProfile = hexacloud.core.server.PerformanceProfile.STANDARD;
+    private volatile PerformanceProfile performanceProfile = PerformanceProfile.STANDARD;
+    private volatile boolean fastPathEnabled;
+    private volatile boolean legacySinglePortAdmin;
+    private final LongAdder activeRequests = new LongAdder();
 
     @Override
     public void setConnectionRegistry(ConnectionRegistry registry) {
@@ -59,6 +64,17 @@ public class HttpTransport implements ServerTransport {
     }
     private final List<HttpFilter> activeFilters = new CopyOnWriteArrayList<>();
     private hexacloud.core.ports.SslContextPort sslContextPort;
+
+    private void refreshRuntimeConfiguration() {
+        PerformanceProfile profile = this.performanceProfile != null ? this.performanceProfile : PerformanceProfile.STANDARD;
+        String fastPathProp = System.getProperty("gatebridge.fastpath.enabled");
+        if (fastPathProp != null && !fastPathProp.trim().isEmpty()) {
+            fastPathEnabled = Boolean.parseBoolean(fastPathProp.trim());
+        } else {
+            fastPathEnabled = profile.isFastPathEnabled();
+        }
+        legacySinglePortAdmin = Boolean.parseBoolean(System.getProperty("gatebridge.admin.legacy.singleport", "false"));
+    }
 
     private void rebuildFilters(List<Cluster> clusters, List<HttpFilter> customFilters) {
         activeFilters.clear();
@@ -91,9 +107,10 @@ public class HttpTransport implements ServerTransport {
     }
 
     @Override
-    public void setPerformanceProfile(hexacloud.core.server.PerformanceProfile profile) {
+    public void setPerformanceProfile(PerformanceProfile profile) {
         if (profile != null) {
             this.performanceProfile = profile;
+            refreshRuntimeConfiguration();
             hexacloud.core.utils.network.HttpClientPoolConfig.applyProfile(profile);
             ReverseProxyService current = this.reverseProxyService;
             if (current != null) {
@@ -134,6 +151,7 @@ public class HttpTransport implements ServerTransport {
             }
             state = TransportState.STARTING;
             try {
+            refreshRuntimeConfiguration();
             rebuildFilters(clusters, customFilters);
             DebugUtils.info("HTTP Transport (JDK) starting on port " + port + " with profile: " + performanceProfile);
             if (sslContextPort != null && sslContextPort.isSslEnabled()) {
@@ -150,12 +168,13 @@ public class HttpTransport implements ServerTransport {
             server.createContext("/", new HttpHandler() {
                 @Override
                 public void handle(HttpExchange exchange) throws IOException {
+                    activeRequests.increment();
                     ConnectionContext ctx = null;
-                    if (connectionRegistry != null) {
+                    if (connectionRegistry != null && connectionRegistry.hasLifecycleListeners()) {
                         String remoteAddr = exchange.getRemoteAddress() != null
                                 ? exchange.getRemoteAddress().toString()
                                 : "unknown";
-                        ctx = new ConnectionContextImpl(UUID.randomUUID().toString(), "HTTP", remoteAddr);
+                        ctx = new ConnectionContextImpl(ConnectionIds.next(), "HTTP", remoteAddr);
                         connectionRegistry.registerConnection(ctx);
                     }
 
@@ -173,27 +192,23 @@ public class HttpTransport implements ServerTransport {
                         try {
                             String path = exchange.getRequestURI().getPath();
                             RouteResolution resolution = PathResolver.resolve(path, exchange.getRequestHeaders().getFirst("Host"), registry);
-                            boolean allowLegacySinglePortAdmin = Boolean.getBoolean("gatebridge.admin.legacy.singleport");
-                            boolean isLocalAllowed = resolution.isLocal() && (allowLegacySinglePortAdmin || !registry.isRouteAdmin(resolution.localRouteName()) || registry.isRoutePublic(resolution.localRouteName()));
-                            boolean canUseFastPath = isLocalAllowed && isFastPathEnabled() 
+                            boolean isLocalAllowed = resolution.isLocal() && (legacySinglePortAdmin || !registry.isRouteAdmin(resolution.localRouteName()) || registry.isRoutePublic(resolution.localRouteName()));
+                            boolean canUseFastPath = isLocalAllowed && fastPathEnabled
                                     && registry.isRouteFastPath(resolution.localRouteName())
                                     && (activeFilters.isEmpty() || (activeFilters.size() == 1 && activeFilters.get(0) instanceof CorsFilter));
 
                             if (canUseFastPath) {
                                 BiConsumer<String, PrintWriter> handler = registry.getRoutes().get(resolution.localRouteName());
                                 if (handler != null) {
-                                    java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
-                                    try (PrintWriter out = new PrintWriter(new java.io.BufferedWriter(new java.io.OutputStreamWriter(baos, java.nio.charset.StandardCharsets.UTF_8)))) {
-                                        String query = exchange.getRequestURI().getQuery();
-                                        String args = query != null ? query : "";
-                                        handler.accept(args, out);
-                                    }
-                                    byte[] responseBytes = baos.toByteArray();
-                                    String bodyStr = new String(responseBytes, java.nio.charset.StandardCharsets.UTF_8).trim();
-                                    String routeNameUpper = resolution.localRouteName().toUpperCase();
-                                    String contentType = "text/plain";
-                                    if (routeNameUpper.equals("/") || routeNameUpper.endsWith("_JSON") || routeNameUpper.endsWith("/HEALTH") ||
-                                       bodyStr.startsWith("{") || bodyStr.startsWith("[")) {
+                                    FastUtf8PrintWriter out = FAST_WRITER.get();
+                                    out.reset();
+                                    String query = exchange.getRequestURI().getQuery();
+                                    String args = query != null ? query : "";
+                                    handler.accept(args, out);
+                                    boolean jsonBody = out.startsWithJson();
+                                    byte[] responseBytes = out.toBytes();
+                                    String contentType = registry.getRouteContentType(resolution.localRouteName());
+                                    if (jsonBody && !contentType.startsWith("application/json")) {
                                         contentType = "application/json; charset=utf-8";
                                     }
                                     exchange.getResponseHeaders().set("Content-Type", contentType);
@@ -235,6 +250,9 @@ public class HttpTransport implements ServerTransport {
                             res.finish();
 
                         } catch (Exception e) {
+                            if (connectionRegistry != null && ctx != null) {
+                                connectionRegistry.notifyError(ctx, e);
+                            }
                             DebugUtils.error("HttpTransport: Exception caught in filter chain pipeline: " + e.getMessage(), e);
                             try {
                                 HttpResponseImpl res = new HttpResponseImpl(exchange);
@@ -243,6 +261,7 @@ public class HttpTransport implements ServerTransport {
                             } catch (Exception ignored) {}
                         }
                     } finally {
+                        activeRequests.decrement();
                         if (connectionRegistry != null && ctx != null) {
                             connectionRegistry.unregisterConnection(ctx);
                         }
@@ -278,12 +297,7 @@ public class HttpTransport implements ServerTransport {
             String clusterRouteKey = resolution.resolveTargetRouteKey();
             if (clusterRegistry != null && clusterRouteKey != null && clusterRegistry.getRoutes().containsKey(clusterRouteKey)) {
                 BiConsumer<String, PrintWriter> handler = clusterRegistry.getRoutes().get(clusterRouteKey);
-                String keyUpper = clusterRouteKey.toUpperCase();
-                if (keyUpper.equals("/") || keyUpper.endsWith("_JSON") || keyUpper.endsWith("/HEALTH")) {
-                    s.setContentType("application/json; charset=utf-8");
-                } else {
-                    s.setContentType("text/plain");
-                }
+                s.setContentType(clusterRegistry.getRouteContentType(clusterRouteKey));
                 try (PrintWriter out = s.getWriter()) {
                     String query = r.getQuery();
                     String args = query != null ? query : "";
@@ -295,15 +309,10 @@ public class HttpTransport implements ServerTransport {
             reverseProxyService().proxyRequest(r, s, targetCluster, resolution.targetSubpath(), targetCluster.getTimeoutMs(), resolution.matchedRouteRule());
 
         } else if (resolution.isLocal()) {
-            boolean allowLegacySinglePortAdmin = Boolean.getBoolean("gatebridge.admin.legacy.singleport");
+            boolean allowLegacySinglePortAdmin = this.legacySinglePortAdmin;
             if (allowLegacySinglePortAdmin || !registry.isRouteAdmin(resolution.localRouteName()) || registry.isRoutePublic(resolution.localRouteName())) {
                 BiConsumer<String, PrintWriter> handler = registry.getRoutes().get(resolution.localRouteName());
-                String keyUpper = resolution.localRouteName().toUpperCase();
-                if (keyUpper.equals("/") || keyUpper.endsWith("_JSON") || keyUpper.endsWith("/HEALTH")) {
-                    s.setContentType("application/json; charset=utf-8");
-                } else {
-                    s.setContentType("text/plain");
-                }
+                s.setContentType(registry.getRouteContentType(resolution.localRouteName()));
                 try (PrintWriter out = s.getWriter()) {
                     String query = r.getQuery();
                     String args = query != null ? query : "";
@@ -355,11 +364,6 @@ public class HttpTransport implements ServerTransport {
         return state == TransportState.RUNNING;
     }
 
-    private boolean isFastPathEnabled() {
-        String fastPathProp = System.getProperty("gatebridge.fastpath.enabled");
-        if (fastPathProp != null && !fastPathProp.trim().isEmpty()) {
-            return Boolean.parseBoolean(fastPathProp.trim());
-        }
-        return performanceProfile != null && performanceProfile.isFastPathEnabled();
-    }
+    private static final ThreadLocal<FastUtf8PrintWriter> FAST_WRITER =
+            ThreadLocal.withInitial(FastUtf8PrintWriter::new);
 }
