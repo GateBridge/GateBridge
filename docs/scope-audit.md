@@ -1,282 +1,124 @@
-# Scope & Technical Debt Audit — 2026-12-22
+# Scope & Technical Debt Audit — 2026-12-22 (rev. 2)
 
-Follow-up to the [reference benchmark](benchmarks/2026-12-22-1gb-balanced.md) and the
-[diagnosis](benchmarks/2026-12-22-diagnosis.md). This audit answers two questions:
+> **Revision note:** the first version of this audit proposed cutting TUI, Telnet,
+> WebSocket telemetry, L4 TCP proxy, event bus/autodiscovery, state persistence, Java 8/17
+> overlays and the benchmark runner as "out of scope". That was wrong: those are existing
+> product features. This revision keeps them and separates only what is genuinely broken,
+> contradictory, dead or leaking from what is debt inside features that stay.
 
-1. What in the repository is outside the intended product scope?
-2. What is technical debt inside that scope?
+## 1. Closed scope
 
-The intended scope, as agreed for this audit:
+**Product:** GateBridge is a multi-protocol gateway and reverse proxy framework for edge
+servers. The existing feature set defines the scope:
 
-> **GateBridge is a lightweight HTTP gateway / reverse proxy for edge servers.**
+- **Data plane:** HTTP/1.1 L7 reverse proxy (JDK and Undertow ingress engines), L4 TCP
+  proxy, routing by host/path, filters, load balancing, streaming.
+- **Control and telemetry:** Telnet command transport, WebSocket telemetry stream,
+  management `/v1/*` HTTP API, DevOps TUI.
+- **Health:** HTTP, TCP, WebSocket, UDP and gRPC ping adapters, node status and ping
+  scheduler.
+- **Framework:** fluent builder, route controllers/filters, event bus, annotation
+  autodiscovery, state persistence and batch mode.
+- **Compatibility:** Java 8, 17 and 21 builds via source overlays.
+- **Tooling:** in-JVM benchmark runner, container benchmark harness, showcase apps.
 
-Everything below is a proposal for a closed v1 scope, not a decision already made.
+**Closed scope means:** these features remain supported; no new feature area is added
+until the "does not make sense" list below is fixed. New features are allowed later, one
+at a time, with an explicit contract and tests.
 
----
+## 2. What genuinely does not make sense
 
-## 1. Proposed closed scope (v1)
+### 2.1 The deployable artifacts do not run, and are built on the benchmark app (P0)
 
-**One sentence:** *a single Java 21 process that terminates HTTP(S) client traffic, routes
-it by host/path to a pool of upstream nodes, load-balances and health-checks those nodes,
-streams request/response bodies, and exposes liveness/readiness/metrics.*
-
-### In scope
-
-| Area | v1 contract |
-|---|---|
-| Ingress | HTTP/1.1, one server engine (Undertow), TLS termination via `SslContextPort` |
-| Routing | host + path pattern matching, target path rewrite, multiple clusters/upstream pools |
-| Upstream | pooled HTTP client (to be rewritten), keep-alive, timeouts, failover/round-robin |
-| Health | HTTP and TCP checks, node ONLINE/OFFLINE state, manual override |
-| Data plane | streaming request/response bodies, `X-Forwarded-*` headers, hop-by-hop header handling |
-| Edge filters | token auth, IP allow/deny, CORS, rate limit, external auth (kept minimal) |
-| Operations | `/health`, `/ready`, `/metrics`, structured logs, graceful shutdown |
-| Config | environment variables / properties file / programmatic builder |
-| Packaging | one executable artifact, Docker image, systemd unit |
-| Quality | unit + integration tests for the proxy path, benchmark harness, packaging smoke test |
-
-### Explicitly out of v1 (freeze or remove)
-
-- DevOps TUI and JNI terminal engine
-- Telnet command console and WebSocket telemetry push
-- Event bus / annotation autodiscovery as a public feature
-- L4 TCP proxy (can return later as a separate transport)
-- UDP / gRPC / WebSocket health pings
-- Cluster state persistence, batch mode, management REST control plane (`/v1/*`)
-- Embedded benchmark engine (`infra/benchmark`)
-- Java 8 and Java 17 source overlays
-- Second ingress engine (`JDK_DEFAULT` / `com.sun.net.httpserver`)
-- Showcase apps and tracked native binaries
-
----
-
-## 2. Inventory at a glance
-
-Source size today (main + overlays + TUI, excluding tests and docs):
-
-| Area | Files | Lines | Verdict |
-|---|---:|---:|---|
-| HTTP ingress/egress (both engines, proxy service, wrappers, errors) | 10 | 1,901 | **Keep one engine; remove duplicate** |
-| HTTP filters (builtin) | 11 | 363 | Keep, audit each |
-| Routing / route registry / route controllers | 7 | 664 | Keep routing; split out management controller |
-| ServerManager / profiles / connection registry | 10 | 1,223 | Keep core, simplify |
-| Upstream client + network utils | 11 | 502 | **Rewrite (P1)** |
-| Cluster / model / config / ports / events | 38 | 3,211 | Trim to routing/health/config |
-| Gateway builder adapter | 3 | 738 | Keep, align with new scope |
-| Health pings (multi-protocol) | 2 | 629 | Keep HTTP/TCP only |
-| L4 TCP proxy | 1 | 451 | Out of v1 |
-| Telnet control transport | 1 | 415 | Out of v1 |
-| WebSocket telemetry transport | 1 | 788 | Out of v1 |
-| Management HTTP transport | 1 | 89 | Out of v1 (replace with health/metrics) |
-| Application entrypoints (`Main`, `BenchMain`) | 2 | 406 | Replace with a real edge entrypoint |
-| Embedded benchmark engine | 9 | 1,890 | Move out of core |
-| TUI (`java/src-tui`) | 15 | 2,939 | Out of v1 |
-| JNI terminal helper | 3 | 649 | Out of v1 |
-| Core utils (debug, JSON, threads, reflection) | 10 | 1,350 | Keep the proxy-relevant parts |
-| Java 8 overlay | 22 | 2,887 | **Drop** |
-| Java 17 overlay | 2 | 224 | Drop or keep single-JDK |
-| Native C source (`c/hexaterminal.c`) | 1 | 398 | Out of v1 |
-| Tests (`java/test`) | 67 | 8,627 | Keep proxy/route/health; remove out-of-scope tests |
-| Docs (`README` + `docs/`) | — | 3,774 | Prune and correct |
-
-Roughly **half of the non-test code is outside the edge-proxy scope**, and the two
-overlays alone add ~3,100 lines of hand-maintained duplicate source.
-
----
-
-## 3. Out-of-scope findings
-
-### 3.1 TUI + JNI terminal
-
-- `java/src-tui` (15 files, 2,939 lines) and `java/src/hexacloud/core/utils/terminal`
-  (`NativeTerminal` 386, `TerminalScanner` 52, `AnsiEscapeParser`) plus `c/hexaterminal.c`
-  (398 lines).
-- Two copies of a tracked native binary: `java/resources/native/libhexaterminal.so` and
-  `src/main/resources/native/linux-x86_64/libhexaterminal.so` (the second path is not even
-  a Maven resource root).
-- Pulls in `tui4j` from JitPack for the Java 17/21 profiles, adding a third-party
-  dependency and JitPack availability risk to the gateway build.
-- `Main.java` — the only full application entrypoint — boots straight into the TUI with
-  hardcoded demo nodes (`localhost:3006..3010`) and a hardcoded secret
-  (`watashi_secretKey`).
-- **Recommendation:** move TUI/JNI to a separate repository or branch and delete from
-  core; remove `tui4j` and both `.so` files.
-
-### 3.2 Telnet, WebSocket and management control plane
-
-- `TelnetTransport` (415 lines): unencrypted line protocol with commands that mutate the
-  cluster (`/v1/register`, `/v1/set_timeout`, …). The project's own
-  `docs/security.md` recommends disabling it in production.
-- `WsTransport` (788 lines): broadcasts cluster/telemetry events to WebSocket clients.
-  The Java 8 overlay carries a second 788-line copy of the same file.
-- `UndertowManagementTransport` (89 lines) + `ClusterController` with 12 `/v1/*` management
-  routes (plus `/hello` and `/system_info` in the demo `Main`) + `docs/ping-api-contract.md`.
-- The management listener is **enabled by default** (`gatebridge.admin.enabled=true`,
-  `127.0.0.1:9090`), while k8s probes and the deployment docs expect `/health` and
-  `/ready` on port 4001 — those routes do not exist (all management routes are `/v1/*`).
-- **Recommendation:** out of v1. Replace with read-only `/health`, `/ready`, `/metrics`
-  and file/env configuration. No runtime mutation surface in v1.
-
-### 3.3 Event bus, autodiscovery and telemetry
-
-- `core/event` (7 files), cluster event classes, `@Subscribe`/`@RouteMapping` scanning via
-  `ClassScanner` and `LocalGatewayAdapter` (scans packages at startup with reflection).
-- These exist to feed TUI/WebSocket telemetry and dynamic controllers, not the proxy data
-  path. Keeping them means startup classpath scanning and a public extension API to
-  maintain.
-- **Recommendation:** freeze in v1. Reintroduce only if a concrete extension use case is
-  defined.
-
-### 3.4 L4 TCP proxy
-
-- `TcpProxyTransport` (451 lines) plus lifecycle, half-close and failover integration
-  tests (~6 IT classes). It is a separate product surface (raw TCP load balancing) with
-  its own socket/timeout/connection-registry complexity.
-- **Recommendation:** out of v1 unless "proxy leve" explicitly includes L4. If it does,
-  treat it as a second transport with its own scope and tests, not as a side feature.
-
-### 3.5 Multi-protocol health pings
-
-- `MultiProtocolPingAdapter` (629 lines) supports HTTP, WebSocket, TCP, UDP and gRPC.
-  Two of those are not real checks:
-  - **UDP:** sends a 1-byte datagram and immediately marks the node `ONLINE` without
-    waiting for any response.
-  - **gRPC:** only opens a TCP socket; it does not speak gRPC/HTTP2.
-- WebSocket ping expects a JSON telemetry payload (`language`, `cpu`), coupling health
-  checks to the telemetry control plane.
-- **Recommendation:** keep HTTP and TCP checks only. Delete UDP/gRPC/WS ping code and the
-  telemetry field parsing.
-
-### 3.6 Java 8 / Java 17 overlays and multi-JDK build
-
-- `java/src-java8` duplicates 22 files (2,887 lines), including a full copy of
-  `WsTransport` (788 lines), `DebugUtils` (340), `MultiProtocolPingAdapter` (314) and
-  `ClusterEvent` (248). `java/src-java17` adds 2 files (224 lines).
-- The Java 8 profile sets `maven.test.skip=true` — Java 8 is compile-only, never tested —
-  and pins Undertow 2.2.x instead of 2.3.x.
-- Java 8 cannot use virtual threads, so the proxy path differs materially between
-  profiles.
-- **Recommendation:** target Java 21 only for v1. Drop both overlays, the
-  `source-overlay-plugin` (an external JitPack plugin), the Java 8/17 CI jobs and the
-  `build-workflow.md` documentation. If compatibility is ever needed, it should be a
-  separate build target with tests, not hand-copied sources.
-
-### 3.7 Embedded benchmark engine
-
-- `infra/benchmark` (9 files, 1,890 lines) contains an in-JVM load generator
-  (`BenchmarkRunner`, modes `quick`, `stress`, `compare-fastpath`, `compare-cap`),
-  `BenchmarkChartGenerator`, `SystemMetricsCollector`, HTTP/TCP/Telnet/WS benchmark
-  clients.
-- It is shipped inside the library JAR (22 benchmark class entries in
-  `target/gatebridge-core-1.4.9-release.jar`).
-- It overlaps with the container harness (`BenchMain`, `Dockerfile.bench`,
-  `docker-compose.bench.yml`, `scripts/bench_docker.sh`, `docker/bench.sh`,
-  `docker/prepare_host.sh`, `docker/summarize.py`), which is the harness that actually
-  produced the published numbers.
-- **Recommendation:** keep only the container harness (move `BenchMain`/`bench/` out of
-  the core artifact) and delete `infra/benchmark` and the old in-JVM scripts.
-
-### 3.8 Second ingress engine (`JDK_DEFAULT`)
-
-- `HttpTransport` (369 lines) uses `com.sun.net.httpserver.HttpServer`; `UndertowHttpTransport`
-  (558 lines) uses Undertow. Both contain their own copy of the proxy dispatch logic
-  (fast-path checks, filters, error handling) and have separate request/response wrappers.
-- `ServerManager` defaults to `HttpEngine.JDK_DEFAULT`, while `BenchMain` hardcodes
-  `UNDERTOW` — so the benchmarked engine is not the default one.
-- `docs/security.md` shows TLS setup for both.
-- **Recommendation:** keep Undertow only. Delete `HttpTransport`, its wrappers and the
-  `HttpEngine` switch. One engine means one proxy path to optimize and test.
-
-### 3.9 Cluster state persistence and control-plane features
-
-- `ClusterStatePersistence`, batch mode, state files under `.state/`, telemetry update
-  endpoints, `ClusterService`, `ClusterRegistry`, threshold/alerting logic in the model.
-- Useful for a control plane, not for a single-process edge proxy configured by env/file.
-- **Recommendation:** freeze. Keep an immutable/pushed node list, health state and
-  config; drop persistence and runtime mutation.
-
-### 3.10 Showcase apps, native binaries, deployment examples
-
-- `show_case/` (`node_node.js`, `python_node.py`, `bash_control.sh`, `run.sh`,
-  `go_node.go`) is a demo playground and the README "Quickstart" entrypoint.
-- Tracked binaries: two copies of `libhexaterminal.so`.
-- Deployment examples (`docker/Dockerfile`, `docker/docker-compose.yml`,
-  `systemd/gatebridge.service`, `k8s/*`) are currently **not runnable** (see §4.1).
-- **Recommendation:** move showcase apps to `examples/` or delete; keep only deployment
-  artifacts that are tested in CI.
-
----
-
-## 4. Technical debt inside the scope
-
-### P0 — Correctness and deployability (must fix before anything else)
-
-#### 4.1 The production artifact cannot start
-
-Verified on `mvn -DskipTests package`:
+Verified with `mvn -DskipTests package`:
 
 - `target/gatebridge-core-1.4.9-release.jar` has **220 entries, no `Main-Class`, no
-  dependencies and no `hexacloud/application/**` classes** — `maven-jar-plugin` explicitly
-  excludes the application package, and there is no shade/assembly plugin.
-- `docker/Dockerfile` copies only that JAR and runs
-  `java -jar /app/gatebridge-core-1.4.9-release.jar` → fails with
-  `no main manifest attribute`.
-- `systemd/gatebridge.service` runs the same `java -jar` command → fails.
-- `docker/docker-compose.yml` healthchecks run `java -jar ... --health`, but no
-  `--health` flag exists in `Main` or `BenchMain`; and `BenchMain` is not in the JAR.
+  dependencies and no `hexacloud/application/**` classes**: `maven-jar-plugin` excludes the
+  application package and there is no shade/assembly step. It is a library JAR (published
+  through JitPack), not an executable.
+- `docker/Dockerfile`, `systemd/gatebridge.service` and `docker/docker-compose.yml` all run
+  `java -jar` on that JAR. None can start.
+- `BenchMain` is the only environment-driven gateway application (`GB_ROLE`,
+  `GB_UPSTREAMS`, `GB_PROFILE`, …) and it is excluded from the JAR. The deployment docs
+  and manifests are therefore describing the benchmark application, not a product
+  entrypoint.
 - `docker/entrypoint.sh` is a **bench** entrypoint (expects `/app/classes`, `/app/lib`,
-  `/app/bin/bench.sh`, runs `BenchMain`) and is not used by the production Dockerfile.
+  `/app/bin/bench.sh`, starts `BenchMain`); the production Dockerfile does not use it.
+- `docker/docker-compose.yml` healthchecks run `java -jar … --health`, but no `--health`
+  flag exists in any entrypoint.
 - `k8s/gatebridge-deployment.yaml`:
   - probes `/health` and `/ready` on port 4001, but the only routes are `/v1/*` on the
-    admin port (9090) → probes always 404, pod never becomes ready;
-  - `envFrom.configMapRef` points to a ConfigMap whose data key is
+    admin listener (default `127.0.0.1:9090`) → 404 forever;
+  - `envFrom.configMapRef` references a ConfigMap whose only key is
     `application.properties`, not environment variables;
   - exposes port 3001 (upstream) on the gateway and uses image
-    `gatebridge/gatebridge:1.4.9-release`, which no workflow publishes.
-- `docker-compose.yml` / `Dockerfile` / `systemd` / `k8s` default to `-Xmx1g`, while the
-  benchmark profile and the "1 GB VPS" positioning use a 512 MB heap; a 1 GiB container
-  with `-Xmx1g` is an OOM risk.
+    `gatebridge/gatebridge:1.4.9-release`, which no workflow publishes (only the bench
+    image is published; releases go to JitPack).
+- Deployment defaults use `-Xmx1g` while the measured profile and the "1 GB VPS"
+  positioning use `-Xmx512m`; a 1 GiB container with `-Xmx1g` is an OOM risk.
+- `Main.java` — the only complete application — is a hardcoded demo (localhost ports
+  3006–3010, `watashi_secretKey`) that opens the TUI.
 
-**Fix:** create a real edge entrypoint (env/properties config, no TUI), produce an
-executable fat JAR (shade or `classes + lib/` layout), make `Dockerfile`, compose, systemd
-and k8s use it, add a smoke test that starts the artifact and hits it with `curl`, and
-remove the bench entrypoint from the production image.
+**What makes sense:** an executable edge entrypoint (env/properties config, no TUI
+required) in the product artifact, with `BenchMain` staying bench-only; one packaging
+story used by Docker, systemd and k8s; a smoke test that starts the artifact and hits it.
 
-#### 4.2 No health, readiness or metrics endpoints
+### 2.2 Health checks that do not check, and probes that do not exist (P0)
 
-- No `/health` or `/ready` handler exists anywhere in the codebase.
-- No `/metrics` endpoint (Prometheus or otherwise); observability relies on logs and the
-  `/v1/*` control-plane routes.
-- An edge gateway needs these to be deployable behind a load balancer or orchestrator.
-- **Fix:** add an unauthenticated, minimal operations listener (or reserved paths) with
-  `/health` (liveness), `/ready` (upstream/config readiness) and `/metrics` (RPS, status
-  codes, latency histogram, upstream health, heap/GC). Test them in CI.
+- `MultiProtocolPingAdapter`:
+  - **UDP:** sends a 1-byte datagram and immediately returns `ONLINE` without waiting for
+    a response. It cannot detect a dead service.
+  - **gRPC:** only opens a TCP socket; it does not speak gRPC/HTTP2.
+  - **WebSocket:** marks the node online and parses telemetry JSON (`language`, `cpu`),
+    mixing health with telemetry collection.
+- There is no `/health`, `/ready` or `/metrics` handler in the codebase. The k8s probes
+  and `--health` healthcheck target endpoints that do not exist.
+- `docs/operations/monitoring.md` documents `GET /v1/clusters`, `GET /v1/ping` and
+  `GET /v1/telemetry`; the actual routes are `/v1/get_nodes`, `/v1/list_clusters`,
+  `/v1/telemetry`, etc. `docs/security.md` shows a public `/health` route as an example
+  that does not exist.
+- The management listener has **no authentication, IP filter or rate limit**: it calls the
+  route handler directly. It is enabled by default and bound to `127.0.0.1:9090`; changing
+  `gatebridge.admin.host` exposes cluster-mutating routes (`/v1/register`,
+  `/v1/deregister`, `/v1/set_timeout`, `/v1/set_rate_limit`, …) without auth.
+- The OSS core explicitly ships no metrics scraping endpoint; Prometheus/Datadog/OTel
+  are described as private `gatebridge-enterprise` exporters. An edge gateway without a
+  local health/metrics surface is not operable.
 
-#### 4.3 Dead code
+**What makes sense:** real HTTP/TCP health checks; real gRPC health check or honest
+"TCP connect" semantics; UDP either with a request/response protocol or dropped as a
+health-check claim; `/health`, `/ready`, `/metrics` on a defined listener; auth or
+localhost-only enforcement for `/v1/*`; docs matching the actual routes.
 
-Classes with **zero references outside their own file** (searched across `java/src`,
-overlays, TUI and tests):
+### 2.3 Features that do nothing, leak, or contradict themselves
 
-| File | Lines |
-|---|---:|
-| `core/utils/terminal/NativeTerminal.java` | 386 |
-| `core/utils/terminal/TerminalScanner.java` | 52 |
-| `core/utils/network/HttpHeader.java` | 28 |
-| `core/utils/network/HttpHeaderUtils.java` | 27 |
-| `core/utils/network/ContentType.java` | 22 |
-| `core/contracts/SchedulerOperations.java` | 10 |
-| `core/utils/network/HttpMethod.java` | 5 |
+| Item | Evidence | What makes sense |
+|---|---|---|
+| **Fast-path switch is dead for the main route** | `BALANCED_1GB`, `RESILIENT`, `MAX_PERFORMANCE` enable `fastPathEnabled`, but `canUseFastPath` requires `registry.isRouteFastPath(...)`; `routeHost("*", "/proxy/**", …)` is not eligible, so the published benchmark never ran the fast path. | Either make fast-path cover `routeHost` routes or delete the flag/branch. |
+| **Rate limiter leaks per-client state** | `RateLimiter` stores `ConcurrentHashMap<String, ClientWindow>` and never removes entries; each window is a `ConcurrentLinkedQueue<Long>` with a `ReentrantLock` and boxed timestamps per request. | Bounded/expiring map and allocation-free counter (if rate limiting stays). |
+| **Dead code** | Zero references outside their own files: `NativeTerminal` (386), `TerminalScanner` (52), `HttpHeader` (28), `HttpHeaderUtils` (27), `ContentType` (22), `SchedulerOperations` (10), `HttpMethod` (5) — ~530 lines. | Delete, except terminal code that is actually wired into the TUI (verify and wire or delete). |
+| **Stray native binary** | `src/main/resources/native/linux-x86_64/libhexaterminal.so` is tracked but `src/main/resources` is not a Maven resource root; `java/resources/native/libhexaterminal.so` is the real one. `NativeTerminal` also searches source paths and `/tmp`. | One canonical resource location, one binary, no source-tree fallbacks. |
+| **Engine default contradicts the benchmark** | `ServerManager` defaults to `HttpEngine.JDK_DEFAULT`; `BenchMain` forces `UNDERTOW`. Both engines duplicate route resolution, fast-path, filter dispatch and error handling. | Keep both if they are product features, but make Undertow the default and share the proxy pipeline instead of duplicating it. |
+| **Stale performance claims** | `PerformanceProfile.BALANCED_1GB` says "Delivers up to 14,800+ Goodput RPS" and "Recommended for 1GB VPS". Measured: 29,840 RPS at 30k offered, ~41k ceiling, 647–667 MiB RSS, no room for a co-located Spring Boot app. | Update claims to the measured data and rename the 1 GiB positioning to gateway-only. |
+| **Stale architecture docs** | "exactly 9 OS platform threads" (`docs/architecture.md`, `docs/operations/runbooks.md`), `docs/build-workflow.md` and `architecture.md` reference `.github/workflows/build.yml` which does not exist, `deployment.md` documents non-runnable artifacts. | Truth pass; delete or archive obsolete docs. |
+| **Two benchmark systems, one in the runtime JAR** | `infra/benchmark` (9 files, 1,890 lines; 22 classes in the published JAR) duplicates the container harness (`BenchMain` + `Dockerfile.bench` + `docker-compose.bench.yml` + `scripts/bench_docker.sh`). The official numbers came from the container harness. | Pick one canonical harness; keep the in-JVM runner only as an explicit tool (separate module/classifier), not in the runtime artifact. |
+| **Java 8 support is untested and duplicated** | `java/src-java8` is 22 files / 2,887 lines, including a full second `WsTransport` (788 lines), `DebugUtils` (340) and `MultiProtocolPingAdapter` (314); `maven.test.skip=true` on the Java 8 profile. | If Java 8 is a supported product target, it needs tests and a maintainable overlay strategy; otherwise state it as compile-only/legacy. Do not silently ship a different proxy path. |
+| **Management control plane unauthenticated** | `UndertowManagementTransport` invokes handlers without filters; 12 `/v1/*` routes mutate cluster state; admin enabled by default on localhost. | Require token/IP when admin is enabled; keep localhost default; document the port. |
 
-About 530 lines, most of it already out of scope (terminal) or unused network helpers.
-**Fix:** delete together with the out-of-scope modules.
+### 2.4 Coupling and packaging oddities (not necessarily broken, but debt)
 
-### P1 — Performance and resource behavior (measured)
+- `tui4j` is fetched from JitPack and is a runtime dependency of the Java 17/21 profiles
+  even for deployments that do not use the TUI; the build also depends on the external
+  `source-overlay-plugin` from JitPack. This makes the core artifact depend on a
+  third-party build service.
+- `Main` mixes the demo app, TUI startup and a hardcoded secret. It is fine as an example,
+  but it is currently the only full application.
+- `show_case/run.sh` is the README quickstart and compiles sources into `/tmp`; it is a
+  showcase, not a deployment path.
 
-These are the reasons for the gap documented in the diagnosis (~41k vs ~46k RPS ceiling
-vs Spring Cloud Gateway, ~147k for nginx; p99 17.6 ms vs 5.6 ms at 30k; 648 MiB vs
-470 MiB RSS; ~144 µs CPU/request vs ~128 µs SCG and ~24 µs nginx).
+## 3. Technical debt inside features that stay
 
-#### 4.4 Upstream client path
+### 3.1 Upstream client path (P1 — the measured bottleneck)
 
 `JdkHttpProxyClient` + `ReverseProxyService` + Undertow dispatch:
 
@@ -287,159 +129,116 @@ vs Spring Cloud Gateway, ~147k for nginx; p99 17.6 ms vs 5.6 ms at 30k; 648 MiB 
   into another map, opens an `InputStream`, allocates an **8 KiB `byte[]`** for a 256 B
   body, and schedules/cancels a `ScheduledFuture` (`BodyIdleWatchdog`).
 - At 20k RPS the heap histogram showed **89,174 live `ScheduledFutureTask`** instances:
-  cancelled watchdog tasks stay queued until their 5 s deadline.
-- The watchdog runs on a shared single-thread `ScheduledThreadPoolExecutor`, adding
-  contention on every request.
-- **Fix (highest impact):** replace the JDK `HttpClient` proxy path with a pooled
-  NIO/Netty (or raw-socket pool) upstream client; remove the second virtual-thread hop;
-  replace the per-request watchdog with a connection-level idle timeout or timer wheel;
-  avoid per-request 8 KiB buffers for small bodies; reuse header structures where safe.
-  Re-run the container harness after each change.
+  cancelled watchdog tasks remain queued until their 5 s deadline.
+- Measured impact: ~144 µs CPU/request vs ~128 µs Spring Cloud Gateway and ~24 µs nginx;
+  30k p99 17.6 ms vs 5.6 ms SCG and 2.3 ms nginx; ceiling ~41k vs ~46k SCG and ~147k nginx.
+- GC: live set after forced Full GC is **43 MB** (no leak), but during the official run
+  there were 7,018 young/mixed pauses and 1,675 G1 concurrent mark cycles in 56 min; RSS
+  is flat at ~647 MiB. `-Xmx768m` raised RSS to 911 MiB and made p99 worse (23.2 ms).
 
-#### 4.5 Fast-path is not exercised by normal host routes
+**Fix:** pooled NIO/Netty (or raw-socket pool) upstream client; remove the second
+virtual-thread hop and the per-request watchdog (use connection-level idle timeout or a
+timer wheel); avoid 8 KiB buffers for small bodies; reduce header/URI/HttpRequest
+allocations; re-run the container harness and the SCG/nginx comparison.
 
-- `BALANCED_1GB`, `RESILIENT` and `MAX_PERFORMANCE` enable `fastPathEnabled`.
-- `RouteRegistry.isRouteFastPath()` is only true for routes explicitly marked fast-path;
-  the benchmark route (`routeHost("*", "/proxy/**", ...)`) is **not** eligible, so the
-  "fast path" never runs in the published benchmark (or in typical host-based routing).
-- **Fix:** either make fast-path cover `routeHost` routes or delete the flag and the
-  duplicated branch; don't ship a profile switch that does nothing for the main use case.
+### 3.2 Other debt tied to the data plane
 
-#### 4.6 Heap churn, GC and the 1 GiB claim
+- `ExternalAuthFilter` performs a blocking `HttpClient.send()` inside `doFilter` on the
+  request path, with a default JDK client (no virtual-thread executor). Reuse the new
+  upstream client or a dedicated async client.
+- Two ingress engines duplicate proxy dispatch; every optimization and bug fix must be
+  applied twice. Extract a shared pipeline (or reduce to one engine) while keeping the
+  engine selection as a feature if needed.
+- `fastPath` eligibility only covers explicit fast-path routes, not `routeHost`; the
+  benchmark profile therefore measured the non-fast path.
 
-- Live set after a forced Full GC: **43 MB**. No leak.
-- During the official run: heap sits at ~440/512 MB, **7,018** young/mixed pauses
-  (p99 8.5 ms, max 30 ms) and **1,675** G1 concurrent mark cycles (~76 s) in 56 min.
-- Raising the heap to 768 MB raised RSS to 911 MiB of the 1 GiB limit and made p99
-  **worse** (23.2 ms vs 17.6 ms at 30k).
-- RSS is flat at **647–651 MiB** from the first minute regardless of offered rate
-  (`-Xms256m -Xmx512m -XX:+AlwaysPreTouch` plus buffers/threads). On a 1 GiB VPS there is
-  no room for a co-located Spring Boot service (typically 200–400 MiB).
-- `PerformanceProfile.BALANCED_1GB` javadoc still claims "14,800+ Goodput RPS" and
-  "Recommended for 1GB VPS" — stale and misleading after the official measurement.
-- **Fix:** after 4.4, re-measure allocation rate and GC; reconsider `AlwaysPreTouch` and
-  default heap; rename/reposition the profile ("gateway-only container", not shared VPS);
-  update or remove the RPS claim.
-
-#### 4.7 Rate limiter leaks per-client state and allocates per request
-
-- `RateLimiter` keeps `ConcurrentHashMap<String, ClientWindow>` and **never removes
-  entries**; every distinct client IP stays forever (unbounded memory growth).
-- Each window uses a `ConcurrentLinkedQueue<Long>` (boxed timestamps) guarded by a
-  `ReentrantLock`, and every allowed request boxes a `Long`.
-- **Fix:** if rate limiting stays in v1, use a bounded/expiring map and a fixed-window or
-  token-bucket counter without per-request boxing. Otherwise drop it from v1.
-
-#### 4.8 External auth filter blocks on the request path
-
-- `ExternalAuthFilter` performs a blocking `HttpClient.send()` inside `doFilter`, with the
-  default JDK client (no virtual-thread executor configured), and sends a new request per
-  client request.
-- **Fix:** after 4.4, reuse the new upstream client or a dedicated async client; add
-  timeouts and a test for the 401/403/502 paths. Keep it optional.
-
-#### 4.9 Duplicated proxy pipeline across two ingress engines
-
-- `HttpTransport` and `UndertowHttpTransport` each implement route resolution, fast-path
-  selection, filter chain dispatch and error handling, with separate wrappers.
-- Any optimization or bug fix must be applied twice, and only Undertow is benchmarked.
-- **Fix:** covered by removing `JDK_DEFAULT` (§3.8).
-
-### P2 — Engineering hygiene
-
-#### 4.10 CI quality gates are non-blocking or incomplete
+### 3.3 CI and test gaps (P2)
 
 - `maven-checkstyle-plugin`: `failOnViolation=false`.
 - `dependency-check-maven`: `failBuildOnCVSS=0` **and** `failOnError=false`.
-- JaCoCo thresholds: 50% line / 40% instruction — low for a proxy with a focused hot path.
+- JaCoCo thresholds: 50% line / 40% instruction.
 - Java 8 profile sets `maven.test.skip=true`, so the "native JDK 8" CI job runs no tests.
-- CI runs only JDK 21 for tests (plus overlay compile checks), and there is no packaging
-  or deployment smoke test.
-- **Fix:** once scope is cut, turn on checkstyle/OWASP failures, raise coverage on the
-  proxy path, add a packaging smoke test, and drop the Java 8/17 jobs with the overlays.
+- No packaging/deployment smoke test (would have caught §2.1).
+- 67 test classes / 24 ITs cover the feature set well, but mostly the existing transports
+  and routing; there are no tests for health endpoints, metrics, packaging, or k8s
+  manifests.
 
-#### 4.11 Two benchmark toolchains and three deployment stories
+**Fix:** turn on blocking checkstyle/OWASP gates, raise coverage for the proxy path, add
+artifact/Docker smoke tests, and decide the Java 8 test strategy.
 
-- Benchmark: `infra/benchmark` + `scripts/benchmark.sh` (in-JVM) vs `BenchMain` +
-  `Dockerfile.bench` + `docker-compose.bench.yml` + `scripts/bench_docker.sh` (container).
-- Deployment: `docker/Dockerfile` + `docker-compose.yml`, `systemd/`, `k8s/`, plus
-  `docker/entrypoint.sh` (bench) and `show_case/run.sh` (source compile + TUI).
-- Only the container bench image and `show_case/run.sh` actually work today.
-- **Fix:** one benchmark harness (the container one, with the comparison scripts from the
-  diagnosis promoted to versioned harness), one production entrypoint, one deployment
-  example set tested in CI.
+### 3.4 Documentation drift (P2)
 
-#### 4.12 Documentation is larger than the scoped product and partly stale
+- 3,774 lines of Markdown across `README` + `docs/` describe the full product, but several
+  sections are stale or wrong: thread-count guarantee, 14,800 RPS claim, `build.yml`,
+  monitoring endpoints, deployment guides, k8s probes.
+- `README.md` leads with the TUI showcase (`./show_case/run.sh`) instead of a deployable
+  edge gateway; the benchmark docs are accurate and should be linked from the top.
 
-- 3,774 lines of Markdown across `README` + `docs/`.
-- False or outdated claims:
-  - "exactly 9 OS platform threads" (`docs/architecture.md`, `docs/operations/runbooks.md`);
-  - "14,800+ Goodput RPS" (`PerformanceProfile`);
-  - `docs/build-workflow.md` and `docs/architecture.md` reference
-    `.github/workflows/build.yml`, which does not exist; `release.yml` and `jitpack.yml`
-    describe a JitPack multi-JDK release flow;
-  - `docs/deployment.md` documents Docker/systemd/k8s artifacts that cannot start;
-  - `docs/index.md` / `README.md` lead with TUI, events, terminal and multi-protocol
-    features.
-- **Fix:** rewrite `README` around the one-sentence scope and the measured numbers; keep
-  only in-scope docs; delete or archive TUI/events/terminal/ping/control-plane docs; add
-  a "current limitations" section with the honest diagnosis numbers.
+**Fix:** rewrite the top-level docs around the actual product and measured numbers; keep
+feature docs that match the code; remove or archive obsolete build-workflow docs.
 
-#### 4.13 Defaults and configuration confusion
+## 4. Product features kept (not cut)
 
-- `ServerManager` defaults to `HttpEngine.JDK_DEFAULT` while the benchmark uses
-  `UNDERTOW`.
-- Admin control plane enabled by default on `127.0.0.1:9090`.
-- `Main` hardcodes demo nodes and a demo secret; `BenchMain` is the only env-driven
-  entrypoint and lives in the application package excluded from the JAR.
-- **Fix:** one entrypoint with explicit env/properties config; safe defaults (no admin
-  surface, Undertow engine, heap sized for the target).
+None of the following is proposed for removal:
 
----
+- DevOps TUI (`java/src-tui`, 2,939 lines), JNI terminal helper and C source.
+- Telnet command transport, WebSocket telemetry transport, management `/v1/*` API.
+- L4 TCP proxy (`TcpProxyTransport`, 451 lines).
+- Event bus, annotation autodiscovery, route controllers, batch/state persistence.
+- Multi-protocol health pings (fix UDP/gRPC semantics; keep the feature).
+- Java 8/17/21 compatibility promise (make it honest with tests or explicit limits).
+- Fluent builder and embeddable framework API.
+- Benchmark runner and container harness (consolidate, don't discard the capability).
+- Showcase apps (move to `examples/` if desired).
 
-## 5. Proposed execution order
+The goal of the closed scope is to stop adding new feature areas while these are fixed
+and documented, not to shrink the product to an HTTP-only proxy.
 
-| Step | Action | Why |
+## 5. Revised execution order
+
+| Step | Action | Outcome |
 |---|---|---|
-| 0 | Freeze the v1 scope in this document (decisions below) | Stop new features until the base is honest |
-| 1 | Build a real executable: edge entrypoint, fat JAR, `/health` `/ready` `/metrics`, fix Docker/systemd/k8s or delete them | Without this the project cannot be deployed at all |
-| 2 | Cut out-of-scope modules: TUI/JNI, Telnet, WS, management control plane, event bus/autodiscovery, L4, multi-protocol pings, persistence, embedded benchmark, overlays, JDK_DEFAULT engine, showcase, dead code | Removes ~half the code and most of the maintenance surface |
-| 3 | Rewrite the upstream client path (pooled NIO, no per-request watchdog, no 8 KiB buffer per request, fewer allocations) | The measured performance gap is here |
-| 4 | Re-run the container harness (and the SCG/nginx comparison) and tune heap/profile from data | Verify the gain, retire the 1 GiB/14.8k claims |
-| 5 | Prune docs to scope, turn on CI gates, add packaging smoke test | Prevent regression and documentation drift |
+| 1 | Decide the standalone entrypoint/identity (`EdgeMain` vs library-only) and fix packaging, Docker, systemd, k8s and `/health` `/ready` `/metrics` | Deployable artifact and manifests that actually start and pass probes |
+| 2 | Fix "doesn't make sense" bugs: fake UDP/gRPC pings, dead fast-path, RateLimiter leak, dead code, stray `.so`, management auth, defaults/claims | No broken or misleading switches/endpoints |
+| 3 | Rewrite the upstream client path and remove per-request watchdog/buffer churn; re-measure with the container harness and SCG/nginx comparison | Close the measured CPU/tail/RSS gap |
+| 4 | Decide Java 8 testing/overlay strategy and benchmark consolidation; turn on CI gates; add packaging smoke test | Honest compatibility and build gates |
+| 5 | Documentation truth pass and updated benchmark/claims | Docs match the product and measurements |
 
-Expected code size after step 2: roughly **6–8k lines of main code + 3–4k lines of tests**
-instead of ~24k main+overlay+TUI lines and ~8.6k test lines. The exact number depends on
-how much of `core/cluster` survives the config/health simplification.
+## 6. Decisions needed
 
----
+1. **Standalone artifact:** add a real executable edge entrypoint (env/properties config)
+   to the product JAR, keeping `BenchMain` bench-only? (recommended: yes) Or keep
+   GateBridge as an embeddable library only and delete the Docker/systemd/k8s deployment
+   examples?
+2. **Java 8:** keep it as a supported target with tests and a maintainable overlay, or
+   declare Java 8 compile-only/legacy? (not "remove the feature" unless you decide so)
+3. **Ingress engines:** keep both JDK and Undertow engines (make Undertow the default,
+   share the pipeline) or standardize on Undertow?
+4. **Benchmark runner:** container harness is canonical; should the in-JVM runner stay as
+   an optional tool in a separate module/classifier, or be retired?
+5. **Management `/v1/*`:** require token/IP when enabled (recommended), or keep it
+   localhost-only and document that? Default port stays 9090?
+6. **UDP/gRPC health checks:** implement real checks (gRPC health protocol; UDP needs a
+   response contract) or drop those two protocol claims? HTTP/TCP/WS stay.
+7. **Confirm:** TUI, Telnet, WebSocket telemetry, L4 TCP proxy, events/autodiscovery,
+   persistence, overlays and showcase all remain product features.
 
-## 6. Decisions needed before coding
+## 7. Definition of done for the cleanup
 
-1. **Java baseline:** Java 21 only (recommended) or keep 17/21?
-2. **L4 TCP proxy:** in v1 or frozen? (recommended: frozen)
-3. **Management/control plane:** remove completely (config via env/file only) or keep a
-   read-only status API? (recommended: remove; `/metrics` covers observability)
-4. **TUI:** separate repository/branch or deleted? (recommended: separate, out of core)
-5. **Benchmark tooling:** keep in this repo under `bench/` as a separate module/image
-   (recommended) or move to its own repo?
-6. **TLS:** must be in v1 for an edge gateway; confirm certificate config format
-   (files + reload) and add TLS to the benchmark matrix.
-
----
-
-## 7. Definition of done for v1
-
-- [ ] One executable artifact starts with env/properties config and serves HTTP(S) proxy
-      traffic; no TUI, no hardcoded demo data.
-- [ ] `/health`, `/ready`, `/metrics` return correct results and are used by the
-      deployment examples.
-- [ ] Docker, systemd and k8s examples are tested in CI (at least build + start + curl).
-- [ ] Java 21 single target; no source overlays; no JitPack dependencies.
-- [ ] One ingress engine (Undertow), one upstream client path.
-- [ ] No out-of-scope modules in the main artifact.
-- [ ] Benchmark harness in-repo reproduces the published numbers; comparison with
-      Spring Cloud Gateway and nginx is versioned alongside it.
-- [ ] Published memory/throughput claims match the latest measured data; 1 GiB
-      positioning states clearly whether it is gateway-only or shared with apps.
-- [ ] CI fails on checkstyle/OWASP violations and runs packaging + proxy integration tests.
+- [ ] A real product entrypoint starts from the packaged artifact with env/properties
+      config; Docker, systemd and k8s examples start it and pass `/health`/`/ready`.
+- [ ] `/health`, `/ready`, `/metrics` exist and match the docs; k8s probes point to them.
+- [ ] Health pings are real for every advertised protocol; UDP/gRPC are either fixed or
+      explicitly marked unsupported.
+- [ ] Fast-path either works for `routeHost` routes or is removed; no profile switch is a
+      no-op.
+- [ ] Rate limiter has bounded memory; dead code and stray binaries are gone.
+- [ ] Management API has auth or a documented localhost-only contract.
+- [ ] Upstream client rewritten; benchmark shows improved CPU/tail/RSS; claims updated.
+- [ ] Java 8/17/21 status is honest and tested (or explicitly limited).
+- [ ] One canonical benchmark harness; runtime JAR does not carry benchmark-only classes
+      unless intended.
+- [ ] CI blocks on checkstyle/OWASP, includes packaging smoke tests, and coverage
+      thresholds cover the proxy path.
+- [ ] Docs match the product: no "9 threads", no "14,800+ RPS", no nonexistent
+      `build.yml` or `/v1/clusters` endpoints.
