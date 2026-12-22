@@ -20,3 +20,4 @@ For an in-depth breakdown of system internals, Loom concurrency, request lifecyc
 - [Logging System](logging.md) — how to integrate logging adapters (like Log4j2), log levels, and TUI redirection.
 - [Security Guide](security.md) — authentication, rate limiting, IP restriction, CORS, secrets, TLS/SSL, Telnet surface, and public endpoints.
 - [Benchmarks](benchmarks/README.md) — methodology and published runs; see the [2026-12-22 `BALANCED_1GB` reference benchmark](benchmarks/2026-12-22-1gb-balanced.md).
+- [Scope & Technical Debt Audit](scope-audit.md) — proposed closed v1 scope (edge HTTP gateway/proxy), out-of-scope inventory, technical debt and execution order.
