@@ -14,9 +14,7 @@ FROM maven:3.9-eclipse-temurin-21 AS build
 WORKDIR /src
 COPY pom.xml .
 COPY java ./java
-COPY src ./src
-RUN --mount=type=cache,target=/root/.m2 \
-    mvn -B -q -DskipTests compile \
+RUN mvn -B -q -DskipTests compile \
  && mvn -B -q dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory=/out/lib \
  && cp -r target/classes /out/classes
 

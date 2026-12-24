@@ -2,12 +2,12 @@
 # ==============================================================================
 # GateBridge - Local Multi-Profile Test Runner
 # Verifies compilation and test suite for the primary target (Java 21)
-# and bytecode overlays for compatibility profiles (Java 17, Java 8).
+# and bytecode overlays for compatibility profiles (Java 17).
 #
 # Usage:
-#   ./scripts/test_all_profiles.sh          # Full test suite (21) + compatibility builds (17, 8)
+#   ./scripts/test_all_profiles.sh          # Full test suite (21) + compatibility build (17)
 #   ./scripts/test_all_profiles.sh --fast   # Fast compilation-only check across all profiles
-#   ./scripts/test_all_profiles.sh java8    # Verify specific profile only
+#   ./scripts/test_all_profiles.sh java17   # Verify specific profile only
 # ==============================================================================
 
 set -uo pipefail
@@ -25,11 +25,11 @@ for arg in "$@"; do
     --fast|-f)
       FAST_MODE=1
       ;;
-    java21|java17|java8)
+    java21|java17)
       TARGET_PROFILE="$arg"
       ;;
     --help|-h)
-      echo "Usage: $0 [--fast|-f] [java21|java17|java8]"
+      echo "Usage: $0 [--fast|-f] [java21|java17]"
       echo "  --fast, -f   Skip unit tests and verify compilation/packaging only"
       echo "  [profile]    Check only the specified profile (default: all)"
       exit 0
@@ -72,8 +72,8 @@ if [ "$TARGET_PROFILE" = "all" ] || [ "$TARGET_PROFILE" = "java21" ]; then
   echo ""
 fi
 
-# 2. Compatibility Profiles (java17, java8)
-for profile in "java17" "java8"; do
+# 2. Compatibility Profile (java17)
+for profile in "java17"; do
   if [ "$TARGET_PROFILE" = "all" ] || [ "$TARGET_PROFILE" = "$profile" ]; then
     echo "----------------------------------------------------------"
     echo " Verifying Overlay Profile: $profile (Compilation & Packaging)"

@@ -57,6 +57,9 @@ jobs:
       - name: Verify compilation and run test suite
         run: mvn -B clean verify
 
+      - name: Smoke test executable edge JAR
+        run: ./scripts/smoke_edge.sh
+
       - name: Upload surefire test reports on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -70,7 +73,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [java17, java8]
+        profile: [java17]
 
     steps:
       - name: Checkout repository
@@ -84,15 +87,7 @@ jobs:
           cache: maven
 
       - name: Verify compilation and packaging for profile ${{ matrix.profile }}
-        run: |
-          if [ "${{ matrix.profile }}" = "java8" ]; then
-            # --release 8 forces the JDK 21 compiler to check that only Java 8
-            # APIs are used. source/target 1.8 alone does not restrict the
-            # available APIs when compiling on a newer JDK.
-            mvn -B clean package -Pjava8 -DskipTests -Dmaven.compiler.release=8
-          else
-            mvn -B clean package -Pjava17 -DskipTests
-          fi
+        run: mvn -B clean package -Pjava17 -DskipTests
 
   validate-and-test-native-jdk:
     name: Validate & Test (Native JDK ${{ matrix.java }})
@@ -100,7 +95,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        java: [8, 17]
+        java: [17]
 
     steps:
       - name: Checkout repository
@@ -114,12 +109,10 @@ jobs:
           cache: maven
 
       - name: Verify compilation and run test suite
-        run: |
-          if [ "${{ matrix.java }}" = "8" ]; then
-            mvn -B clean verify -Pjava8
-          else
-            mvn -B clean verify -Pjava17
-          fi
+        run: mvn -B clean verify -Pjava17
+
+      - name: Smoke test executable edge JAR
+        run: ./scripts/smoke_edge.sh
 
       - name: Upload surefire test reports on failure
         if: failure()

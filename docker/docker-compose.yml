@@ -1,35 +1,24 @@
-# GateBridge production Docker Compose (gateway + upstream).
-# Não é o compose de bench (docker-compose.bench.yml).
+# GateBridge production Docker Compose (gateway + nginx upstream).
+# Not the bench compose (docker-compose.bench.yml).
 #
 #   docker compose -f docker/docker-compose.yml up -d
 #
+# To enable the token-protected management listener (/v1/*, /metrics), add
+# GB_ADMIN_TOKEN to the gateway environment and optionally publish 127.0.0.1:9090.
 name: gatebridge-prod
 
 services:
   upstream:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile
-    image: gatebridge:1.4.9-release
+    image: nginx:stable-alpine
     restart: unless-stopped
     ports:
-      - "3001:3001"
-    environment:
-      GB_ROLE: upstream
-      GB_BASE_PORT: "3001"
-      JAVA_OPTS: >-
-        -Xms256m -Xmx512m
-        -XX:+UseG1GC -XX:+AlwaysPreTouch -XX:+ExitOnOutOfMemoryError
-    ulimits:
-      nofile:
-        soft: 1048576
-        hard: 1048576
+      - "3001:80"
     healthcheck:
-      test: ["CMD", "sh", "-c", "java $JAVA_OPTS -jar /app/gatebridge-core-1.4.9-release.jar --health || exit 1"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
       interval: 30s
-      timeout: 10s
+      timeout: 5s
       retries: 3
-      start_period: 20s
+      start_period: 5s
 
   gateway:
     build:
@@ -43,20 +32,20 @@ services:
     ports:
       - "4001:4001"
     environment:
-      GB_ROLE: gateway
-      GB_BASE_PORT: "4001"
-      GB_UPSTREAMS: "upstream:3001"
+      GB_BASE_PORT: "4000"
+      GB_PROFILE: BALANCED_1GB
+      GB_UPSTREAMS: "upstream:80"
       GB_ROUTE: /proxy/**
-      GB_TARGET_PATH: /hello
+      GB_TARGET_PATH: /
       JAVA_OPTS: >-
-        -Xms512m -Xmx1g
+        -Xms256m -Xmx512m
         -XX:+UseG1GC -XX:+AlwaysPreTouch -XX:+ExitOnOutOfMemoryError
     ulimits:
       nofile:
         soft: 1048576
         hard: 1048576
     healthcheck:
-      test: ["CMD", "sh", "-c", "java $JAVA_OPTS -jar /app/gatebridge-core-1.4.9-release.jar --health || exit 1"]
+      test: ["CMD", "java", "-jar", "/app/gatebridge-core-1.4.9-release-edge.jar", "--health"]
       interval: 30s
       timeout: 10s
       retries: 3

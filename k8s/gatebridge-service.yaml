@@ -15,10 +15,6 @@ spec:
       port: 4001
       targetPort: 4001
       protocol: TCP
-    - name: upstream
-      port: 3001
-      targetPort: 3001
-      protocol: TCP
 
 ---
 apiVersion: v1
@@ -34,7 +30,7 @@ spec:
     app: gatebridge
     component: upstream
   ports:
-    - name: upstream
+    - name: http
       port: 3001
-      targetPort: 3001
+      targetPort: 80
       protocol: TCP

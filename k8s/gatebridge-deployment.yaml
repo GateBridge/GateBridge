@@ -5,13 +5,45 @@ metadata:
   labels:
     app: gatebridge
 data:
-  application.properties: |
-    GB_BASE_PORT=4001
-    GB_ROLE=gateway
-    GB_UPSTREAMS=gatebridge-upstream:3001
-    GB_ROUTE=/proxy/**
-    GB_TARGET_PATH=/hello
-    JAVA_OPTS=-Xms512m -Xmx1g -XX:+UseG1GC -XX:+AlwaysPreTouch -XX:+ExitOnOutOfMemoryError
+  GB_BASE_PORT: "4000"
+  GB_PROFILE: "BALANCED_1GB"
+  GB_UPSTREAMS: "gatebridge-upstream:3001"
+  GB_ROUTE: "/proxy/**"
+  GB_TARGET_PATH: "/"
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gatebridge-upstream
+  labels:
+    app: gatebridge
+    component: upstream
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gatebridge
+      component: upstream
+  template:
+    metadata:
+      labels:
+        app: gatebridge
+        component: upstream
+    spec:
+      containers:
+        - name: upstream
+          image: nginx:stable-alpine
+          ports:
+            - containerPort: 80
+              name: http
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 80
+            initialDelaySeconds: 3
+            periodSeconds: 5
 
 ---
 apiVersion: apps/v1
@@ -35,28 +67,33 @@ spec:
     spec:
       containers:
         - name: gateway
-          image: gatebridge/gatebridge:1.4.9-release
+          # Build the image from docker/Dockerfile and push it to your registry, then
+          # replace this reference with that registry path (no registry is published by CI).
+          image: gatebridge:1.4.9-release
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 4001
               name: gateway
-              protocol: TCP
-            - containerPort: 3001
-              name: upstream
               protocol: TCP
           envFrom:
             - configMapRef:
                 name: gatebridge-config
           env:
             - name: JAVA_OPTS
-              value: "-Xms512m -Xmx1g -XX:+UseG1GC -XX:+AlwaysPreTouch -XX:+ExitOnOutOfMemoryError"
+              value: "-Xms256m -Xmx512m -XX:+UseG1GC -XX:+AlwaysPreTouch -XX:+ExitOnOutOfMemoryError"
+            # Optional token-protected management listener (/v1/*, /metrics):
+            # - name: GB_ADMIN_TOKEN
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: gatebridge-admin
+            #       key: token
           resources:
             requests:
               cpu: 500m
               memory: 512Mi
             limits:
               cpu: "2"
-              memory: 2Gi
+              memory: 1Gi
           livenessProbe:
             httpGet:
               path: /health

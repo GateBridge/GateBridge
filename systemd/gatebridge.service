@@ -1,5 +1,5 @@
 [Unit]
-Description=GateBridge Gateway / Upstream Service
+Description=GateBridge Edge Gateway
 Documentation=https://github.com/GateBridge/GateBridge
 After=network-online.target
 Wants=network-online.target
@@ -9,24 +9,29 @@ Type=simple
 User=gatebridge
 Group=gatebridge
 WorkingDirectory=/opt/gatebridge
-ExecStart=/usr/bin/java -jar /opt/gatebridge/gatebridge-core-1.4.9-release.jar
+ExecStart=/usr/bin/java $JAVA_OPTS -jar /opt/gatebridge/gatebridge-core-1.4.9-release-edge.jar
 ExecStop=/bin/kill -TERM $MAINPID
 Restart=always
 RestartSec=5
 StartLimitBurst=5
 StartLimitIntervalSec=60
 
-# GateBridge environment variables
-Environment="GB_BASE_PORT=4001"
-Environment="GB_ROLE=gateway"
+# GateBridge configuration (HTTP listens on GB_BASE_PORT + 1 = 4001).
+# Point GB_UPSTREAMS at the service(s) this gateway fronts.
+Environment="GB_BASE_PORT=4000"
+Environment="GB_PROFILE=BALANCED_1GB"
 Environment="GB_UPSTREAMS=127.0.0.1:3001"
 Environment="GB_ROUTE=/proxy/**"
-Environment="GB_TARGET_PATH=/hello"
-Environment="JAVA_OPTS=-Xms512m -Xmx1g -XX:+UseG1GC -XX:+AlwaysPreTouch -XX:+ExitOnOutOfMemoryError"
+Environment="GB_TARGET_PATH=/"
+Environment="JAVA_OPTS=-Xms256m -Xmx512m -XX:+UseG1GC -XX:+AlwaysPreTouch -XX:+ExitOnOutOfMemoryError"
+# Optional token-protected management listener (/v1/*, /metrics) on 127.0.0.1:9090:
+# Environment="GB_ADMIN_TOKEN=change-me"
+# Environment="GB_ADMIN_HOST=127.0.0.1"
+# Environment="GB_ADMIN_PORT=9090"
 
 # Resource limits (CPU and memory)
 CPUWeight=1024
-MemoryMax=2G
+MemoryMax=1G
 MemorySwapMax=0
 LimitNOFILE=1048576
 LimitNPROC=65536
