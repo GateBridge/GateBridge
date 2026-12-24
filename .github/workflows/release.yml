@@ -54,6 +54,8 @@ jobs:
           cache: maven
 
       - name: Validate build and test suite
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
         run: mvn -B clean verify
 
       - name: Compute Release Version

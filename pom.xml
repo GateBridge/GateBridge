@@ -41,15 +41,17 @@
 
         <!-- Dependency / Plugin Versions -->
         <source-overlay-plugin.version>1.0.5</source-overlay-plugin.version>
-        <slf4j.version>2.0.12</slf4j.version>
+        <slf4j.version>2.0.17</slf4j.version>
         <junit.version>5.11.2</junit.version>
         <mockito.version>5.14.2</mockito.version>
         <lombok.version>1.18.38</lombok.version>
         <tui4j.version>0.1.0</tui4j.version>
-        <undertow.version>2.3.26.Final</undertow.version>
-        <grpc.version>1.68.1</grpc.version>
+        <undertow.version>2.3.27.Final</undertow.version>
+        <grpc.version>1.86.0</grpc.version>
         <jacoco.version>0.8.12</jacoco.version>
         <checkstyle.version>3.3.1</checkstyle.version>
+        <protobuf.version>3.25.9</protobuf.version>
+        <dependency-check.version>12.2.2</dependency-check.version>
 
     </properties>
 
@@ -110,7 +112,7 @@
         <dependency>
             <groupId>com.google.protobuf</groupId>
             <artifactId>protobuf-java</artifactId>
-            <version>3.25.5</version>
+            <version>${protobuf.version}</version>
         </dependency>
     </dependencies>
 
@@ -257,6 +259,13 @@
                         </goals>
                     </execution>
                     <execution>
+                        <id>report</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>report</goal>
+                        </goals>
+                    </execution>
+                    <execution>
                         <id>check</id>
                         <goals>
                             <goal>check</goal>
@@ -269,12 +278,17 @@
                                         <limit>
                                             <counter>LINE</counter>
                                             <value>COVEREDRATIO</value>
-                                            <minimum>0.50</minimum>
+                                            <minimum>0.70</minimum>
                                         </limit>
                                         <limit>
                                             <counter>INSTRUCTION</counter>
                                             <value>COVEREDRATIO</value>
-                                            <minimum>0.40</minimum>
+                                            <minimum>0.70</minimum>
+                                        </limit>
+                                        <limit>
+                                            <counter>BRANCH</counter>
+                                            <value>COVEREDRATIO</value>
+                                            <minimum>0.55</minimum>
                                         </limit>
                                     </limits>
                                 </rule>
@@ -305,11 +319,17 @@
             <plugin>
                 <groupId>org.owasp</groupId>
                 <artifactId>dependency-check-maven</artifactId>
-                <version>8.4.3</version>
+                <version>${dependency-check.version}</version>
                 <configuration>
                     <failBuildOnCVSS>0</failBuildOnCVSS>
-                    <failOnError>false</failOnError>
+                    <failOnError>true</failOnError>
+                    <skipTestScope>true</skipTestScope>
+                    <assemblyAnalyzerEnabled>false</assemblyAnalyzerEnabled>
+                    <ossIndexAnalyzerEnabled>false</ossIndexAnalyzerEnabled>
                     <suppressionFile>owasp-suppressions.xml</suppressionFile>
+                    <nvdApiKeyEnvironmentVariable>NVD_API_KEY</nvdApiKeyEnvironmentVariable>
+                    <nvdDatafeedUrl>https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-{0}.json.gz</nvdDatafeedUrl>
+                    <nvdValidForHours>24</nvdValidForHours>
                 </configuration>
                 <executions>
                     <execution>

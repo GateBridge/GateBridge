@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<suppressions xmlns="https://jeremylong.github.io/DependencyCheck/dependencycheck.4.2.xsd">
+<suppressions xmlns="https://jeremylong.github.io/DependencyCheck/dependency-suppression.1.4.xsd">
     <suppress>
-        <notes>
-            <entry>
-                <key>suppression</key>
-                <value>GateBridge internal suppression file for OWASP Dependency-Check</value>
-            </entry>
-        </notes>
-        <regex>true</regex>
-        <cve>false</cve>
+        <notes><![CDATA[
+            CVE-2026-3260 (Undertow multipart/form-data parsing on HTTP GET).
+            There is no fixed Undertow release in the 2.3.x/2.4.x lines yet.
+            GateBridge only reads raw headers, path, query string and request body;
+            it never calls getParameterMap() or triggers Undertow form/multipart
+            parameter parsing, which is the vulnerable code path. Re-evaluate when
+            a fixed Undertow release is published.
+        ]]></notes>
+        <cve>CVE-2026-3260</cve>
     </suppress>
 </suppressions>

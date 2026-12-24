@@ -51,13 +51,13 @@ public class IngressRoutingIT {
         originalSinglePortProp = System.getProperty("gatebridge.admin.legacy.singleport");
         System.setProperty("gatebridge.admin.legacy.singleport", "true");
         System.setProperty("sun.net.http.allowRestrictedHeaders", "true");
-        backendPort1 = findFreePort();
-        backendPort2 = findFreePort();
         gatewayPort1 = findFreePort();
-        gatewayPort2 = findFreePort();
+        gatewayPort2 = findFreePort(gatewayPort1);
 
-        // Setup Backend 1 (Normal backend node)
-        backend1 = HttpServer.create(new InetSocketAddress(backendPort1), 0);
+        // Bind backends on ephemeral ports and use the actual bound ports so
+        // port selection can never race with the transport listeners.
+        backend1 = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        backendPort1 = backend1.getAddress().getPort();
         backend1.createContext("/", exchange -> {
             byte[] resp = "Backend 1".getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, resp.length);
@@ -68,7 +68,8 @@ public class IngressRoutingIT {
         backend1.start();
 
         // Setup Backend 2 (Telemetry-only backend node)
-        backend2 = HttpServer.create(new InetSocketAddress(backendPort2), 0);
+        backend2 = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        backendPort2 = backend2.getAddress().getPort();
         backend2.createContext("/", exchange -> {
             byte[] resp = "Backend 2 Telemetry".getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, resp.length);
@@ -117,8 +118,27 @@ public class IngressRoutingIT {
     }
 
     private int findFreePort() throws IOException {
+        return findFreePort(-1);
+    }
+
+    private int findFreePort(int avoid) throws IOException {
+        // Pick from outside the usual Linux ephemeral range so client sockets
+        // opened by earlier tests cannot steal the listener port before bind.
+        java.util.Random random = new java.util.Random();
+        for (int attempt = 0; attempt < 200; attempt++) {
+            int candidate = 20000 + random.nextInt(10000);
+            if (candidate == avoid) {
+                continue;
+            }
+            try (ServerSocket socket = new ServerSocket()) {
+                socket.setReuseAddress(true);
+                socket.bind(new InetSocketAddress("127.0.0.1", candidate));
+                return candidate;
+            } catch (IOException ignored) {
+                // Port in use; try another.
+            }
+        }
         try (ServerSocket socket = new ServerSocket(0)) {
-            socket.setReuseAddress(true);
             return socket.getLocalPort();
         }
     }
@@ -176,8 +196,7 @@ public class IngressRoutingIT {
 
     @Test
     public void testIngressRuleRewritesBackendPathUndertowTransport() throws Exception {
-        int echoPort = findFreePort();
-        HttpServer echoBackend = HttpServer.create(new InetSocketAddress(echoPort), 0);
+        HttpServer echoBackend = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         echoBackend.createContext("/", exchange -> {
             byte[] resp = exchange.getRequestURI().getPath().getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, resp.length);
@@ -186,6 +205,7 @@ public class IngressRoutingIT {
             }
         });
         echoBackend.start();
+        int echoPort = echoBackend.getAddress().getPort();
 
         try {
             Cluster rewriteCluster = new Cluster("rewrite-test-cluster-undertow");
@@ -209,8 +229,7 @@ public class IngressRoutingIT {
 
     @Test
     public void testIngressRouteRuleBypassesTelemetryOnlyBlockUndertowTransport() throws Exception {
-        int echoPort = findFreePort();
-        HttpServer echoBackend = HttpServer.create(new InetSocketAddress(echoPort), 0);
+        HttpServer echoBackend = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         echoBackend.createContext("/", exchange -> {
             byte[] resp = "routed".getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, resp.length);
@@ -219,6 +238,7 @@ public class IngressRoutingIT {
             }
         });
         echoBackend.start();
+        int echoPort = echoBackend.getAddress().getPort();
 
         try {
             Cluster routeOnlyCluster = new Cluster("route-rule-telemetry-only-cluster");
