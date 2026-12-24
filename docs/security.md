@@ -17,7 +17,8 @@ This document is intended for developers and operators deploying the gateway in 
 7. [TLS/SSL](#7-tlsssl)
 8. [Telnet — attack surface](#8-telnet---attack-surface)
 9. [Public endpoints](#9-public-endpoints)
-10. [Production checklist](#10-production-checklist)
+10. [Dependency security and vulnerability scanning](#10-dependency-security-and-vulnerability-scanning)
+11. [Production checklist](#11-production-checklist)
 
 ---
 
@@ -298,7 +299,39 @@ Path: `java/src/hexacloud/core/server/route/RouteRegistry.java` (method `isRoute
 
 ---
 
-## 10. Production checklist
+## 10. Dependency security and vulnerability scanning
+
+Third-party dependencies (Undertow, gRPC, protobuf, slf4j, tui4j, JUnit and
+friends) are scanned during `mvn verify` by OWASP dependency-check 12.2.2. The
+gate is blocking (`failBuildOnCVSS=0`, `failOnError=true`): any reported
+vulnerability fails the build, and an unreachable NVD feed fails it as well
+rather than passing silently.
+
+- **Feed and caching:** NVD 2.0 JSON datafeed, refreshed at most every 24 hours.
+  Set `NVD_API_KEY` in CI/release environments to avoid rate limits. Test-scope
+  dependencies are excluded from the report (`skipTestScope=true`) and the
+  assembly/OSS Index analyzers are disabled (this project ships no native
+  assembly and uses NVD as the single source of truth).
+- **Suppressions:** `owasp-suppressions.xml` contains reviewed, documented
+  suppressions only. Current entry: `CVE-2026-3260` (Undertow
+  multipart/form-data parsing on HTTP GET). No fixed Undertow release exists in
+  the 2.3.x/2.4.x lines yet; GateBridge only reads the request line, headers,
+  query string and raw body and never calls Undertow's form/multipart parameter
+  parser, so the vulnerable code path is unreachable. Re-evaluate and remove the
+  suppression when Undertow ships a fix. The current scan reports 0 vulnerabilities
+  (the suppression rule itself currently has zero matches in the NVD data and is kept
+  as protection until a fixed release is adopted).
+- **Release check:** run `mvn -B verify` (or
+  `mvn -B org.owasp:dependency-check-maven:12.2.2:check`) with network access
+  and a fresh NVD cache before tagging a release. Offline builds can use
+  `-Ddependency-check.skip=true`, but must not be used to certify a release.
+- **Dependency policy:** prefer the latest patched lines (currently Undertow
+  2.3.27.Final, gRPC 1.86.0, protobuf 3.25.9, slf4j 2.0.17). Adding a dependency
+  or changing a version requires a clean blocking scan.
+
+---
+
+## 11. Production checklist
 
 - [ ] Remove `?token=` query param support (already removed in `e216908`)
 - [ ] Set `requireToken(true, <secret>)` on production clusters
@@ -312,6 +345,9 @@ Path: `java/src/hexacloud/core/server/route/RouteRegistry.java` (method `isRoute
       `127.0.0.1` unless remote access is required
 - [ ] Restrict `CorsFilter` origins (`*`) to trusted origins in production
 - [ ] Audit `ExternalAuthFilter` delegated authentication endpoints
+- [ ] Run `mvn -B verify` with `NVD_API_KEY` and review `owasp-suppressions.xml`
+      before each release; keep the CVE-2026-3260 suppression only until a fixed
+      Undertow release is adopted
 
 ---
 

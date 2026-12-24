@@ -1,7 +1,9 @@
 # Scope & Technical Debt Audit — 2026-12-22 (rev. 2)
 
-> **Status (2026-12-23):** the cleanup has been implemented. Decisions, results and the
-> updated definition-of-done checklist are recorded in [§8 Resolution](#8-resolution--2026-12-23).
+> **Status (2026-12-24):** the cleanup has been implemented and the remaining quality
+> gates were closed. Decisions, results and the updated definition-of-done checklist are
+> recorded in [§8 Resolution](#8-resolution--2026-12-23) and
+> [§9 Resolution](#9-resolution--2026-12-24).
 > Original findings below are kept as historical context.
 
 > **Revision note:** the first version of this audit proposed cutting TUI, Telnet,
@@ -248,9 +250,9 @@ and documented, not to shrink the product to an HTTP-only proxy.
       unless intended. (Container harness canonical; in-JVM runner and `BenchMain` excluded
       from library/edge artifacts.)
 - [x] CI blocks on checkstyle and includes packaging smoke tests; coverage thresholds
-      remain 50% line / 40% instruction. OWASP dependency-check is run in `verify` but stays
-      advisory (`failOnError=false`) because the NVD feed can be unavailable/403 without
-      network/API-key access; documented in `docs/build-workflow.md`.
+      are 70% line / 70% instruction / 55% branch and OWASP dependency-check is blocking
+      (`failBuildOnCVSS=0`, `failOnError=true`) with the NVD 2.0 feed and documented
+      suppressions; CI/release pass `NVD_API_KEY`. See §9 and `docs/build-workflow.md`.
 - [x] Docs match the product: no "9 threads", no "14,800+ RPS", no nonexistent
       `build.yml` or `/v1/clusters` endpoints.
 
@@ -321,3 +323,58 @@ and documented, not to shrink the product to an HTTP-only proxy.
 - **Docs:** truth pass updated README, architecture, deployment, build workflow, monitoring,
   security, gateway, events, logging, ping contract, TUI/threading docs and added the
   2026-12-23 benchmark report and data.
+
+---
+
+## 9. Resolution — 2026-12-24
+
+### 9.1 Quality gates and dependency security
+
+1. **OWASP dependency-check:** upgraded from 8.4.3 to 12.2.2, moved to the NVD 2.0 JSON
+   datafeed with a 24-hour validity cache, `skipTestScope=true`,
+   `assemblyAnalyzerEnabled=false`, `ossIndexAnalyzerEnabled=false`. The gate is now
+   **blocking** (`failBuildOnCVSS=0`, `failOnError=true`); `NVD_API_KEY` is read from the
+   environment and passed in the CI and release workflows. `owasp-suppressions.xml` was
+   migrated to the 1.4 suppression schema and contains one documented suppression,
+   `CVE-2026-3260` (Undertow multipart/form-data parsing on GET; no fixed 2.3.x/2.4.x
+   release yet and GateBridge never invokes Undertow's form/multipart parameter parser).
+   The current scan reports 0 vulnerabilities; the rule currently has zero matches in
+   the NVD data and is kept as documented protection until a fixed Undertow release is
+   adopted. `mvn verify` passes with the gate blocking.
+2. **Dependencies:** Undertow 2.3.27.Final, gRPC 1.86.0, protobuf 3.25.9, slf4j 2.0.17.
+3. **JaCoCo:** added report generation at `verify` and raised bundle thresholds to
+   **70% line / 70% instruction / 55% branch**. New tests cover the pooled upstream
+   client parser/reuse/retry paths, route rule/path resolution, response-header scanning
+   and reverse proxy service, TUI prompts, node/screen renderers, `NodeView`,
+   `ExternalAuthFilter`, `EdgeMain` parsing/help, and `HttpHeaderNames`; plus the
+   `TuiPrompts`/renderer tests increased `src-tui` coverage. Full `verify` coverage
+   measures 74.28% line / 74.74% instruction / 59.40% branch on Java 21 and 75.69% line /
+   76.01% instruction / 59.63% branch with the Java 17 profile.
+4. **Test flakiness:** `IngressRoutingIT` now allocates ephemeral backend ports and
+   gateway ports in 20000–29999, avoiding ephemeral-port collisions on Linux.
+5. **Checkstyle:** fixed the remaining violations; `verify` reports 0 violations.
+
+### 9.2 Performance — optimized proxy hot path
+
+- **What changed:** disabled Undertow's thread-local byte-buffer cache
+  (`DefaultByteBufferPool(false, 4096, 2048, 0, 0)`) so short-lived virtual threads no
+  longer strand a 4 KiB buffer per request; replaced string/regex/lowercasing work in
+  `PooledHttpProxyClient`, `ReverseProxyService`, `RouteRule` and `PathResolver` with
+  byte-level parsing, reusable buffers, `HttpHeaderNames` helpers and precomputed route
+  structure; switched the `HttpString` cache to `get`/`putIfAbsent`.
+- **Benchmark (2026-12-24, `BALANCED_1GB`, 2 × 20 s, 0 errors, 5k–40k offered):**
+  p99 **2.12 ms** at 30k and 40k (was 10.52 ms and 13.95 ms on 2026-12-23), proxy p99
+  overhead **+0.27 ms** at 30k and **+0.05 ms** at 40k, p50 1.06 ms, gateway CPU
+  ~1.05/6 cores at 30k and ~1.31/6 at 40k, peak RSS 381 MiB (was 640 MiB), 0 Full GCs,
+  228 Young pauses (avg 0.61 ms, max 4.06 ms). Full report:
+  [docs/benchmarks/2026-12-24-optimized-proxy.md](benchmarks/2026-12-24-optimized-proxy.md).
+- **Caveat:** the final run used the host's stock settings (`powersave` governor,
+  tuned sysctls not applied) rather than the tuned 2026-12-22/23 environment; container
+  isolation, cpusets, memory limits and heap were unchanged. The 2026-12-22 SCG/nginx
+  comparison was not re-run.
+- **Verification:** `mvn -B clean verify` (JDK 21, OWASP enabled) passes with 246 unit
+  tests + 74 integration tests, 0 failures, 0 checkstyle violations, all coverage
+  checks met (74.28% line / 74.74% instruction / 59.40% branch), and 0 vulnerabilities.
+  `mvn -B clean verify -Pjava17 -Ddependency-check.skip=true` passes the same 246 + 74
+  tests and gates on the Java 17 overlay (75.69% line / 76.01% instruction / 59.63%
+  branch). `./scripts/smoke_edge.sh` passes against the packaged edge JAR.

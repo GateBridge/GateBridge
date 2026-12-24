@@ -16,7 +16,7 @@ pool/scheduler).
 Common commands:
 
 ```bash
-mvn -B clean verify            # Java 21 build + unit tests + ITs + coverage/checkstyle (+ OWASP, advisory)
+mvn -B clean verify            # Java 21 build + unit tests + ITs + coverage/checkstyle + OWASP
 mvn -B clean verify -Pjava17   # Java 17 overlay build + tests
 ./scripts/test_all_profiles.sh # full Java 21 + Java 17 package check
 ./scripts/test_all_profiles.sh --fast
@@ -36,12 +36,26 @@ mvn -B clean verify -Pjava17   # Java 17 overlay build + tests
 ## 1.1 Quality gates
 
 - **Checkstyle** runs in `verify` with `failOnViolation=true`; violations fail the build.
-- **JaCoCo** enforces 50% line / 40% instruction coverage.
-- **OWASP dependency-check** runs in `verify` with `failBuildOnCVSS=0` but
-  `failOnError=false`: when the NVD feed is reachable, any reported vulnerability fails the
-  build; when the feed cannot be downloaded (offline/CI rate limits or 403 without an API
-  key), the plugin logs an error and the build continues. Run a dependency scan with
-  network/NVD API-key access when making a release.
+- **JaCoCo** records execution data during unit tests and ITs, generates the HTML/CSV
+  report in `verify` (`target/site/jacoco/`), and enforces **70% line / 70% instruction /
+  55% branch** coverage (bundle level). The full `verify` run, which includes the
+  integration tests, currently measures about 74–76% line and 75–76% instruction
+  coverage depending on the Java profile, so the thresholds leave a margin. The pure unit-test run (`mvn test`) does not include IT
+  coverage and is expected to measure lower.
+- **OWASP dependency-check** runs in `verify` and is blocking: `failBuildOnCVSS=0` and
+  `failOnError=true`. It uses the NVD 2.0 JSON datafeed
+  (`https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-{0}.json.gz`) with a 24-hour
+  cache, skips test-scope dependencies, and disables the assembly and OSS Index
+  analyzers. Set `NVD_API_KEY` in CI/release environments to avoid NVD rate limits; if
+  the NVD feed cannot be reached the build fails instead of silently passing. For a
+  build without network access use `-Ddependency-check.skip=true` and run the scan
+  separately before release.
+  Known suppressions live in `owasp-suppressions.xml`; each entry must document the
+  CVE, why the vulnerable code path is not reachable, and when to re-evaluate it. The
+  current entry is `CVE-2026-3260` (Undertow multipart/form-data handling); GateBridge
+  only reads the request line, headers and raw body and never calls Undertow's
+  form/multipart parameter parsers, and no fixed Undertow 2.3.x/2.4.x release exists
+  yet. Remove the suppression as soon as a fixed Undertow version is available.
 - **Edge smoke test**: `./scripts/smoke_edge.sh` starts the packaged
   `-edge.jar` against a local upstream and checks `/health`, `/ready`, proxying, admin
   auth, `/metrics` and `--health`/`--ready`.

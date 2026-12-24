@@ -1,0 +1,13 @@
+gateway /proc/1/status:
+VmSize:	 4617968 kB
+VmHWM:	  389944 kB
+VmRSS:	  378652 kB
+Threads:	38
+gateway cgroup memory.peak / memory.current:
+383549440
+369786880
+upstream /proc/1/status:
+VmSize:	 3210844 kB
+VmHWM:	  356588 kB
+VmRSS:	  345196 kB
+Threads:	22
