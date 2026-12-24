@@ -6,10 +6,9 @@ import hexacloud.core.server.PerformanceProfile;
 import hexacloud.core.server.filter.HttpRequest;
 import hexacloud.core.server.filter.HttpResponse;
 import hexacloud.core.utils.common.DebugUtils;
-import hexacloud.core.utils.concurrent.ThreadManager;
 import hexacloud.core.utils.network.HttpClientPoolConfig;
 import hexacloud.core.utils.network.HttpProxyClient;
-import hexacloud.core.utils.network.JdkHttpProxyClient;
+import hexacloud.core.utils.network.PooledHttpProxyClient;
 import hexacloud.core.utils.network.ProxyResponse;
 
 import java.io.IOException;
@@ -24,28 +23,26 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.TimeUnit;
 
 public class ReverseProxyService {
     private static final int HTTP_LOCALHOST_PREFIX_LEN = "http://localhost:".length();
+
     private static final int HTTPS_LOCALHOST_PREFIX_LEN = "https://localhost:".length();
-    private static final int DEFAULT_BODY_TIMEOUT_MS = 10000;
+
     private static final Set<String> HOP_BY_HOP_HEADERS = new HashSet<>(Arrays.asList(
             "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
             "te", "trailer", "transfer-encoding", "upgrade", "proxy-connection"));
-    private static final ScheduledExecutorService BODY_WATCHDOG =
-            ThreadManager.newScheduledThreadPool(1, "proxy-body-watchdog-");
 
     private static final int STREAM_BUFFER_SIZE = 8192;
 
     private final HttpProxyClient proxyClient;
+
     private final HttpErrorHandler errorHandler;
+
     private volatile PerformanceProfile performanceProfile = PerformanceProfile.STANDARD;
 
     public ReverseProxyService(HttpProxyClient proxyClient, HttpErrorHandler errorHandler) {
-        this.proxyClient = proxyClient != null ? proxyClient : new JdkHttpProxyClient();
+        this.proxyClient = proxyClient != null ? proxyClient : new PooledHttpProxyClient();
         this.errorHandler = errorHandler != null ? errorHandler : new DefaultHttpErrorHandler();
     }
 
@@ -60,6 +57,7 @@ public class ReverseProxyService {
         if (profile != null) {
             this.performanceProfile = profile;
             HttpClientPoolConfig.applyProfile(profile);
+            proxyClient.setMaxConnections(profile.getConnectionPoolSize());
         }
     }
 
@@ -92,11 +90,11 @@ public class ReverseProxyService {
             targetUrl += "?" + query;
         }
 
-        Map<String, List<String>> headers = new LinkedHashMap<>();
-        if (req.getHeaders() != null) {
-            for (Map.Entry<String, List<String>> entry : req.getHeaders().entrySet()) {
-                headers.put(entry.getKey(), entry.getValue());
-            }
+        Map<String, List<String>> requestHeaders = req.getHeaders();
+        Map<String, List<String>> headers = new LinkedHashMap<>(
+                requestHeaders != null ? Math.max(16, requestHeaders.size() + 4) : 16);
+        if (requestHeaders != null) {
+            headers.putAll(requestHeaders);
         }
 
         // Add traceability headers
@@ -165,26 +163,23 @@ public class ReverseProxyService {
             if (in == null) {
                 return;
             }
-            long bodyTimeoutMs = timeoutMs > 0 ? timeoutMs : DEFAULT_BODY_TIMEOUT_MS;
-            BodyIdleWatchdog watchdog = new BodyIdleWatchdog(in, bodyTimeoutMs);
             try (InputStream bodyStream = in; OutputStream out = res.getOutputStream()) {
                 if (out == null) {
                     return;
                 }
-                byte[] buffer = new byte[STREAM_BUFFER_SIZE];
-                try {
-                    watchdog.start();
+                if (bodyStream instanceof PooledHttpProxyClient.PooledBodyStream) {
+                    ((PooledHttpProxyClient.PooledBodyStream) bodyStream).transferTo(out, true);
+                    out.flush();
+                } else {
+                    byte[] buffer = new byte[STREAM_BUFFER_SIZE];
                     int bytesRead;
                     while ((bytesRead = bodyStream.read(buffer)) != -1) {
                         if (bytesRead > 0) {
                             out.write(buffer, 0, bytesRead);
                             out.flush();
-                            watchdog.touch();
                         }
                     }
                     out.flush();
-                } finally {
-                    watchdog.cancel();
                 }
             }
         } catch (Exception e) {
@@ -233,60 +228,6 @@ public class ReverseProxyService {
             try {
                 in.close();
             } catch (Exception ignored) {}
-        }
-    }
-
-    private static final class BodyIdleWatchdog implements Runnable {
-        private final InputStream stream;
-        private final long timeoutNanos;
-        private long lastActivityNanos;
-        private boolean stopped;
-        private ScheduledFuture<?> future;
-
-        private BodyIdleWatchdog(InputStream stream, long timeoutMs) {
-            this.stream = stream;
-            this.timeoutNanos = TimeUnit.MILLISECONDS.toNanos(Math.max(1, timeoutMs));
-        }
-
-        synchronized void start() {
-            if (stopped) return;
-            lastActivityNanos = System.nanoTime();
-            scheduleLocked(timeoutNanos);
-        }
-
-        synchronized void touch() {
-            lastActivityNanos = System.nanoTime();
-        }
-
-        synchronized void cancel() {
-            stopped = true;
-            if (future != null) {
-                future.cancel(false);
-            }
-        }
-
-        @Override
-        public void run() {
-            boolean timedOut = false;
-            synchronized (this) {
-                if (stopped) return;
-                long elapsed = System.nanoTime() - lastActivityNanos;
-                if (elapsed >= timeoutNanos) {
-                    stopped = true;
-                    timedOut = true;
-                } else {
-                    scheduleLocked(timeoutNanos - elapsed);
-                }
-            }
-            if (timedOut) {
-                try {
-                    stream.close();
-                } catch (IOException ignored) {}
-            }
-        }
-
-        private void scheduleLocked(long delayNanos) {
-            future = BODY_WATCHDOG.schedule(this, Math.max(1L, delayNanos), TimeUnit.NANOSECONDS);
         }
     }
 

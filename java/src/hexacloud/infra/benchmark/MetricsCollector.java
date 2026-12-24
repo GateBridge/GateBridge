@@ -4,9 +4,13 @@ import java.util.concurrent.atomic.LongAdder;
 
 public class MetricsCollector {
     private final LongAdder totalRequests = new LongAdder();
+
     private final LongAdder goodputRequests = new LongAdder();
+
     private final LongAdder cap503Requests = new LongAdder();
+
     private final LongAdder otherErrorRequests = new LongAdder();
+
     private final LongAdder[] latencyBuckets = new LongAdder[10002];
 
     public MetricsCollector() {

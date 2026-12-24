@@ -12,6 +12,7 @@ import hexacloud.core.utils.common.DebugUtils;
 public class RouteRegistry {
 
     private final String name;
+
     private final Map<String, BiConsumer<String, PrintWriter>> routes = new HashMap<>();
 
     public RouteRegistry() {
@@ -23,9 +24,11 @@ public class RouteRegistry {
     }
 
     private final java.util.Set<String> publicRoutes = ConcurrentHashMap.newKeySet();
-    private final java.util.Set<String> fastPathRoutes = ConcurrentHashMap.newKeySet();
+
     private final Map<String, String> routeContentTypes = new ConcurrentHashMap<>();
+
     private final java.util.List<RouteRule> routeRules = new java.util.concurrent.CopyOnWriteArrayList<>();
+
     private static final java.util.Set<String> ADMIN_ROUTES = java.util.Collections.unmodifiableSet(
             new java.util.HashSet<>(java.util.Arrays.asList(
                     "/V1/GET_NODES", "/V1/GET_NODES_JSON", "/V1/GET_CLUSTERS_JSON",
@@ -51,12 +54,6 @@ public class RouteRegistry {
         if (routeName == null) return false;
         if (publicRoutes.contains(routeName)) return true;
         return publicRoutes.contains(routeName.toUpperCase());
-    }
-
-    public boolean isRouteFastPath(String routeName) {
-        if (routeName == null) return false;
-        if (fastPathRoutes.contains(routeName)) return true;
-        return fastPathRoutes.contains(routeName.toUpperCase());
     }
 
     /**
@@ -92,7 +89,7 @@ public class RouteRegistry {
             return "text/plain";
         }
         String upper = routeName.toUpperCase();
-        if (upper.equals("/") || upper.endsWith("_JSON") || upper.endsWith("/HEALTH")) {
+        if (upper.equals("/") || upper.equals("/READY") || upper.endsWith("_JSON") || upper.endsWith("/HEALTH")) {
             return "application/json; charset=utf-8";
         }
         return "text/plain";
@@ -130,12 +127,6 @@ public class RouteRegistry {
                     publicRoutes.add(pathKey);
                     publicRoutes.add(upperKey);
                     publicRoutes.add(lowerKey);
-                }
-                if (mapping.fastPath()) {
-                    fastPathRoutes.add(raw);
-                    fastPathRoutes.add(pathKey);
-                    fastPathRoutes.add(upperKey);
-                    fastPathRoutes.add(lowerKey);
                 }
                 
                 Class<?>[] paramTypes = method.getParameterTypes();

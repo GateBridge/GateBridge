@@ -18,8 +18,11 @@ public class DebugUtils {
     private static final Logger logger = LoggerFactory.getLogger(DebugUtils.class);
 
     private static boolean debugEnabled = false;
+
     private static boolean tuiModeActive = false;
+
     private static final Queue<LogEntry> recentLogs = new ConcurrentLinkedQueue<>();
+
     private static final AtomicInteger logCount = new AtomicInteger(0);
 
     public enum LogLevel {
@@ -32,16 +35,22 @@ public class DebugUtils {
     public interface LogListener {
         void onLogAdded();
     }
+
     private static LogListener logListener;
+
     public static void setLogListener(LogListener listener) {
         logListener = listener;
     }
 
     public static class LogEntry {
         private final long timestamp;
+
         private final LogLevel level;
+
         private final String clusterName;
+
         private final String serviceHost;
+
         private final String message;
 
         public LogEntry(LogLevel level, String clusterName, String serviceHost, String message) {
@@ -53,9 +62,13 @@ public class DebugUtils {
         }
 
         public long getTimestamp() { return timestamp; }
+
         public LogLevel getLevel() { return level; }
+
         public String getClusterName() { return clusterName; }
+
         public String getServiceHost() { return serviceHost; }
+
         public String getMessage() { return message; }
 
         @Override
@@ -69,6 +82,7 @@ public class DebugUtils {
         true,
         StandardCharsets.UTF_8
     );
+
     private static final java.io.PrintStream directErr = new java.io.PrintStream(
         new java.io.FileOutputStream(java.io.FileDescriptor.err),
         true,
@@ -76,6 +90,7 @@ public class DebugUtils {
     );
 
     private static final java.io.PrintStream originalOut = System.out;
+
     private static final java.io.PrintStream originalErr = System.err;
 
     /**
@@ -112,6 +127,7 @@ public class DebugUtils {
 
     static class RedirectorOutputStream extends java.io.OutputStream {
         private final boolean isError;
+
         private final java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
 
         public RedirectorOutputStream(boolean isError) {
@@ -276,6 +292,14 @@ public class DebugUtils {
 
     public static void info(String clusterName, String serviceHost, String message) {
         captureLog(LogLevel.INFO, clusterName, serviceHost, message);
+    }
+
+    public static void warn(String message) {
+        captureLog(LogLevel.WARN, null, null, message);
+    }
+
+    public static void warn(String message, Throwable t) {
+        captureLog(LogLevel.WARN, null, null, message, t);
     }
 
     public static void error(String message) {

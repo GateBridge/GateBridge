@@ -40,7 +40,7 @@ public class IngressRoutingIT {
     private int gatewayPort1;
     private int gatewayPort2;
 
-    private HttpTransport jdkTransport;
+    private UndertowHttpTransport jdkTransport;
     private UndertowHttpTransport undertowTransport;
     private Cluster testCluster;
 
@@ -134,9 +134,9 @@ public class IngressRoutingIT {
     }
 
     @Test
-    public void testV1PrefixPeelingAndNodeFilterJdkTransport() throws Exception {
+    public void testV1PrefixPeelingAndNodeFilterUndertowTransport() throws Exception {
         RouteRegistry registry = new RouteRegistry();
-        jdkTransport = new HttpTransport();
+        jdkTransport = new UndertowHttpTransport();
         jdkTransport.listen(gatewayPort1, registry, JdkCompat.immutableList(testCluster), Collections.emptyList());
 
         // Test /v1/clusters/ingress-test-cluster/api
@@ -152,32 +152,13 @@ public class IngressRoutingIT {
         assertEquals("Backend 1", body);
     }
 
-    @Test
-    public void testIngressRuleRoutingJdkTransport() throws Exception {
-        RouteRegistry registry = new RouteRegistry();
-        registry.addRouteRule(new RouteRule("127.0.0.1", "/app/**", "ingress-test-cluster"));
-
-        jdkTransport = new HttpTransport();
-        jdkTransport.listen(gatewayPort1, registry, JdkCompat.immutableList(testCluster), Collections.emptyList());
-
-        URL url = URI.create("http://127.0.0.1:" + gatewayPort1 + "/app/users").toURL();
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        conn.setRequestMethod("GET");
-
-        assertEquals(200, conn.getResponseCode());
-        String body;
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
-            body = reader.lines().collect(Collectors.joining("\n"));
-        }
-        assertEquals("Backend 1", body);
-    }
 
     @Test
-    public void testIngressRuleRoutingWithLocalhostHostAndAuthPatternJdkTransport() throws Exception {
+    public void testIngressRuleRoutingWithLocalhostHostAndAuthPatternUndertowTransport() throws Exception {
         RouteRegistry registry = new RouteRegistry();
         registry.addRouteRule(new RouteRule("localhost", "/auth/**", "ingress-test-cluster"));
 
-        jdkTransport = new HttpTransport();
+        jdkTransport = new UndertowHttpTransport();
         jdkTransport.listen(gatewayPort1, registry, JdkCompat.immutableList(testCluster), Collections.emptyList());
 
         URL url = URI.create("http://localhost:" + gatewayPort1 + "/auth/a").toURL();
@@ -192,38 +173,6 @@ public class IngressRoutingIT {
         assertEquals("Backend 1", body);
     }
 
-    @Test
-    public void testIngressRuleRewritesBackendPathJdkTransport() throws Exception {
-        int echoPort = findFreePort();
-        HttpServer echoBackend = HttpServer.create(new InetSocketAddress(echoPort), 0);
-        echoBackend.createContext("/", exchange -> {
-            byte[] resp = exchange.getRequestURI().getPath().getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(200, resp.length);
-            try (OutputStream os = exchange.getResponseBody()) {
-                os.write(resp);
-            }
-        });
-        echoBackend.start();
-
-        try {
-            Cluster rewriteCluster = new Cluster("rewrite-test-cluster");
-            rewriteCluster.setRequireToken(false);
-            rewriteCluster.setRoutingMode(Cluster.RoutingMode.HYBRID);
-            rewriteCluster.registerServer(new ServerNode("rewrite-node", "http://localhost", echoPort, NodeStatus.ONLINE, false));
-
-            RouteRegistry registry = new RouteRegistry();
-            registry.addRouteRule(new RouteRule("localhost", "/auth/**", "rewrite-test-cluster"));
-            registry.addRouteRule(new RouteRule("localhost", "/gateway/**", "rewrite-test-cluster", "/api"));
-
-            jdkTransport = new HttpTransport();
-            jdkTransport.listen(gatewayPort1, registry, JdkCompat.immutableList(testCluster), Collections.emptyList());
-
-            assertEquals("/", sendGetBody("http://localhost:" + gatewayPort1 + "/auth/a"));
-            assertEquals("/api/a", sendGetBody("http://localhost:" + gatewayPort1 + "/gateway/a"));
-        } finally {
-            echoBackend.stop(0);
-        }
-    }
 
     @Test
     public void testIngressRuleRewritesBackendPathUndertowTransport() throws Exception {
@@ -310,25 +259,6 @@ public class IngressRoutingIT {
         assertEquals("Backend 1", body);
     }
 
-    @Test
-    public void testTelemetryOnlyNodesExcludedJdkTransport() throws Exception {
-        RouteRegistry registry = new RouteRegistry();
-        Cluster telemetryOnlyCluster = new Cluster("telemetry-only-cluster");
-        telemetryOnlyCluster.setRequireToken(false);
-        telemetryOnlyCluster.setRoutingMode(Cluster.RoutingMode.HYBRID);
-        ServerNode node = new ServerNode("node-t", "http://127.0.0.1", backendPort2, NodeStatus.ONLINE, false, hexacloud.core.model.PingProtocol.HTTP, "/", null, null, false, true);
-        telemetryOnlyCluster.registerServer(node);
-        ClusterRegistry.getInstance().registerCluster(telemetryOnlyCluster);
-
-        jdkTransport = new HttpTransport();
-        jdkTransport.listen(gatewayPort1, registry, JdkCompat.immutableList(telemetryOnlyCluster), Collections.emptyList());
-
-        URL url = URI.create("http://127.0.0.1:" + gatewayPort1 + "/clusters/telemetry-only-cluster/data").toURL();
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        conn.setRequestMethod("GET");
-
-        assertEquals(503, conn.getResponseCode());
-    }
 
     @Test
     public void testTelemetryOnlyNodesExcludedUndertowTransport() throws Exception {
@@ -350,57 +280,7 @@ public class IngressRoutingIT {
         assertEquals(503, conn.getResponseCode());
     }
 
-    @Test
-    public void testLocalRoutePriorityJdkTransport() throws Exception {
-        RouteRegistry registry = new RouteRegistry();
-        registry.registerController(new RouteController() {
-            @RouteMapping("TEST_LOCAL")
-            public void testLocal(String args, PrintWriter out) {
-                out.print("LOCAL RESPONSE");
-            }
-        });
-        registry.addRouteRule(new RouteRule("127.0.0.1", "/**", "ingress-test-cluster"));
 
-        jdkTransport = new HttpTransport();
-        jdkTransport.listen(gatewayPort1, registry, JdkCompat.immutableList(testCluster), Collections.emptyList());
-
-        URL url = URI.create("http://127.0.0.1:" + gatewayPort1 + "/test_local").toURL();
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        conn.setRequestMethod("GET");
-
-        assertEquals(200, conn.getResponseCode());
-        String body;
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
-            body = reader.lines().collect(Collectors.joining("\n"));
-        }
-        assertEquals("LOCAL RESPONSE", body);
-    }
-
-    @Test
-    public void testRootDoesNotExposeGetNodesJdkTransport() throws Exception {
-        RouteRegistry registry = new RouteRegistry();
-        registry.registerController(new ClusterController(testCluster));
-
-        jdkTransport = new HttpTransport();
-        jdkTransport.listen(gatewayPort1, registry, JdkCompat.immutableList(testCluster), Collections.emptyList());
-
-        URL rootUrl = URI.create("http://127.0.0.1:" + gatewayPort1 + "/").toURL();
-        HttpURLConnection rootConn = (HttpURLConnection) rootUrl.openConnection();
-        rootConn.setRequestMethod("GET");
-
-        assertEquals(404, rootConn.getResponseCode());
-        String rootBody;
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(rootConn.getErrorStream(), StandardCharsets.UTF_8))) {
-            rootBody = reader.lines().collect(Collectors.joining("\n"));
-        }
-        assertEquals("404 Not Found - Unknown Route: /", rootBody);
-
-        URL explicitUrl = URI.create("http://127.0.0.1:" + gatewayPort1 + "/get_nodes").toURL();
-        HttpURLConnection explicitConn = (HttpURLConnection) explicitUrl.openConnection();
-        explicitConn.setRequestMethod("GET");
-
-        assertEquals(200, explicitConn.getResponseCode());
-    }
 
     @Test
     public void testRootDoesNotExposeGetNodesUndertowTransport() throws Exception {

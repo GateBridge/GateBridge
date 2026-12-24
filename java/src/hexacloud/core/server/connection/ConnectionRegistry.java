@@ -19,10 +19,13 @@ import hexacloud.core.utils.common.DebugUtils;
 public class ConnectionRegistry {
 
     private static final long HEARTBEAT_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(1L);
+
     private static final long LISTENER_ERROR_LOG_INTERVAL_MS = 1000L;
 
     private final ConcurrentMap<String, ConnectionContext> connections = new ConcurrentHashMap<>();
+
     private final List<ConnectionLifecycleListener> listeners = new CopyOnWriteArrayList<>();
+
     private final AtomicLong lastListenerErrorLogMs = new AtomicLong(0L);
 
     /**

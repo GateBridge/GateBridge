@@ -17,6 +17,12 @@ import hexacloud.core.utils.common.DebugUtils;
 import hexacloud.core.utils.concurrent.ThreadManager;
 import hexacloud.core.config.ClusterConfig;
 
+import io.grpc.ManagedChannel;
+import io.grpc.ManagedChannelBuilder;
+import io.grpc.health.v1.HealthCheckRequest;
+import io.grpc.health.v1.HealthCheckResponse;
+import io.grpc.health.v1.HealthGrpc;
+
 /**
  * Infrastructure adapter implementing PingClientPort to execute health-check pings
  * over multiple protocols (HTTP, WebSocket, TCP, UDP, gRPC).
@@ -24,7 +30,9 @@ import hexacloud.core.config.ClusterConfig;
 public class MultiProtocolPingAdapter implements PingClientPort {
 
     private volatile HttpClient client;
+
     private volatile ExecutorService executor;
+
     private static final java.util.concurrent.ConcurrentHashMap<String, java.util.regex.Pattern> PATTERN_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
 
     @Override
@@ -205,6 +213,14 @@ public class MultiProtocolPingAdapter implements PingClientPort {
     }
 
     private CompletableFuture<PingResult> fetchWsPingAsync(String clusterName, ServerNode node, String uriStr) {
+        // Nodes are commonly registered with an http(s):// host; WebSocket needs ws(s)://.
+        if (uriStr != null) {
+            if (uriStr.startsWith("http://")) {
+                uriStr = "ws://" + uriStr.substring("http://".length());
+            } else if (uriStr.startsWith("https://")) {
+                uriStr = "wss://" + uriStr.substring("https://".length());
+            }
+        }
         final URI wsUri;
         try {
             wsUri = URI.create(uriStr);
@@ -226,8 +242,14 @@ public class MultiProtocolPingAdapter implements PingClientPort {
                     synchronized (node) {
                         node.setLatencyMs((int) latency);
                     }
+                    // Health is the successful WebSocket handshake; the text reply is optional telemetry.
+                    future.complete(new PingResult(NodeStatus.ONLINE, false));
                     webSocket.sendText("ping", true);
                     webSocket.request(1);
+                    // Do not keep the telemetry socket open when the node stays silent.
+                    CompletableFuture.delayedExecutor(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        .execute(() -> webSocket.sendClose(WebSocket.NORMAL_CLOSURE, "Goodbye")
+                            .exceptionally(ex -> null));
                 }
 
                 @Override
@@ -237,34 +259,27 @@ public class MultiProtocolPingAdapter implements PingClientPort {
                         synchronized (node) {
                             String body = payload.toString();
                             String runtime = extractJsonField(body, "language");
-                            boolean hasTelemetry = false;
                             if (runtime != null) {
                                 node.setRuntime(runtime);
-                                hasTelemetry = true;
                             }
-
                             String cpuStr = extractJsonField(body, "cpu");
                             if (cpuStr != null) {
                                 try {
                                     node.setCpuUsage(Double.parseDouble(cpuStr));
-                                    hasTelemetry = true;
                                 } catch (Exception e) {
                                     DebugUtils.error(clusterName, node.getFullHost(), "Failed to parse CPU usage value from WS ping: " + cpuStr, e);
                                 }
                             }
-
                             String ramStr = extractJsonField(body, "ram");
                             if (ramStr != null) {
                                 try {
                                     node.setRamUsage(Double.parseDouble(ramStr));
-                                    hasTelemetry = true;
                                 } catch (Exception e) {
                                     DebugUtils.error(clusterName, node.getFullHost(), "Failed to parse RAM usage value from WS ping: " + ramStr, e);
                                 }
                             }
-                            future.complete(new PingResult(NodeStatus.ONLINE, hasTelemetry));
-                            webSocket.sendClose(WebSocket.NORMAL_CLOSURE, "Goodbye");
                         }
+                        webSocket.sendClose(WebSocket.NORMAL_CLOSURE, "Goodbye").exceptionally(ex -> null);
                     } else {
                         webSocket.request(1);
                     }
@@ -273,6 +288,9 @@ public class MultiProtocolPingAdapter implements PingClientPort {
 
                 @Override
                 public void onError(WebSocket webSocket, Throwable error) {
+                    if (future.isDone()) {
+                        return;
+                    }
                     synchronized (node) {
                         setNode(node);
                     }
@@ -310,6 +328,11 @@ public class MultiProtocolPingAdapter implements PingClientPort {
         }, executor());
     }
 
+    /**
+     * Request/response UDP health check: sends a payload (the node's pingPath text, or
+     * {@code "ping"} when pingPath is empty or {@code "/"}) and marks the node ONLINE
+     * only when a datagram reply arrives before the timeout.
+     */
     private CompletableFuture<PingResult> fetchUdpPingAsync(String clusterName, ServerNode node, String uriStr) {
         return CompletableFuture.supplyAsync(() -> {
             long startTime = System.nanoTime();
@@ -318,22 +341,37 @@ public class MultiProtocolPingAdapter implements PingClientPort {
                 hostPart = hostPart.substring(0, hostPart.indexOf("/"));
             }
             try (java.net.DatagramSocket socket = new java.net.DatagramSocket()) {
-                socket.setSoTimeout((int) ClusterConfig.HTTP_CONNECT_TIMEOUT.toMillis());
+                socket.setSoTimeout((int) ClusterConfig.HTTP_REQUEST_TIMEOUT.toMillis());
                 java.net.InetAddress address = java.net.InetAddress.getByName(hostPart);
-                byte[] buf = new byte[1];
-                java.net.DatagramPacket packet = new java.net.DatagramPacket(buf, buf.length, address, node.port());
+                String payload = node.pingPath();
+                if (payload == null || payload.isEmpty() || "/".equals(payload)) {
+                    payload = "ping";
+                }
+                byte[] requestBytes = payload.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                java.net.DatagramPacket packet = new java.net.DatagramPacket(requestBytes, requestBytes.length, address, node.port());
                 socket.send(packet);
+
+                byte[] reply = new byte[512];
+                java.net.DatagramPacket replyPacket = new java.net.DatagramPacket(reply, reply.length);
+                socket.receive(replyPacket);
+
                 long latency = (System.nanoTime() - startTime) / 1_000_000L;
                 setNode(node, (int) latency, "UDP");
                 return new PingResult(NodeStatus.ONLINE, false);
             } catch (Exception e) {
                 setNode(node);
-                DebugUtils.error(clusterName, node.getFullHost(), "UDP connection failed for host: " + node.getFullHost(), e);
+                DebugUtils.error(clusterName, node.getFullHost(), "UDP health check failed for host: " + node.getFullHost(), e);
                 return new PingResult(NodeStatus.OFFLINE, false);
             }
         }, executor());
     }
 
+    /**
+     * Real gRPC health check using the standard {@code grpc.health.v1.Health/Check}
+     * service. The service name is the node's pingPath without its leading slash
+     * (empty or {@code "/"} checks overall server health). Plaintext by default;
+     * https:// or grpcs:// nodes use TLS.
+     */
     private CompletableFuture<PingResult> fetchGrpcPingAsync(String clusterName, ServerNode node, String uriStr) {
         return CompletableFuture.supplyAsync(() -> {
             long startTime = System.nanoTime();
@@ -341,15 +379,40 @@ public class MultiProtocolPingAdapter implements PingClientPort {
             if (hostPart.contains("/")) {
                 hostPart = hostPart.substring(0, hostPart.indexOf("/"));
             }
-            try (java.net.Socket socket = new java.net.Socket()) {
-                socket.connect(new java.net.InetSocketAddress(hostPart, node.port()), (int) ClusterConfig.HTTP_CONNECT_TIMEOUT.toMillis());
+            String service = node.pingPath();
+            if (service == null || service.isEmpty() || "/".equals(service)) {
+                service = "";
+            } else if (service.startsWith("/")) {
+                service = service.substring(1);
+            }
+            long timeoutMs = ClusterConfig.HTTP_REQUEST_TIMEOUT.toMillis();
+            ManagedChannel channel = null;
+            try {
+                ManagedChannelBuilder<?> builder = ManagedChannelBuilder.forAddress(hostPart, node.port());
+                if (uriStr != null && (uriStr.startsWith("https://") || uriStr.startsWith("grpcs://"))) {
+                    builder.useTransportSecurity();
+                } else {
+                    builder.usePlaintext();
+                }
+                channel = builder.build();
+                HealthCheckResponse response = HealthGrpc.newBlockingStub(channel)
+                    .withDeadlineAfter(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .check(HealthCheckRequest.newBuilder().setService(service).build());
                 long latency = (System.nanoTime() - startTime) / 1_000_000L;
-                setNode(node, (int) latency,"gRPC");
-                return new PingResult(NodeStatus.ONLINE, false);
+                if (response.getStatus() == HealthCheckResponse.ServingStatus.SERVING) {
+                    setNode(node, (int) latency, "gRPC");
+                    return new PingResult(NodeStatus.ONLINE, false);
+                }
+                setNode(node);
+                return new PingResult(NodeStatus.UNSTABLE, false);
             } catch (Exception e) {
                 setNode(node);
-                DebugUtils.error(clusterName, node.getFullHost(), "gRPC connection failed for host: " + node.getFullHost(), e);
+                DebugUtils.error(clusterName, node.getFullHost(), "gRPC health check failed for host: " + node.getFullHost(), e);
                 return new PingResult(NodeStatus.OFFLINE, false);
+            } finally {
+                if (channel != null) {
+                    channel.shutdownNow();
+                }
             }
         }, executor());
     }

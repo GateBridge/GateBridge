@@ -5,7 +5,6 @@ import hexacloud.core.model.NodeStatus;
 import hexacloud.core.model.ServerNode;
 import hexacloud.core.ports.GatewayBuilderPort;
 import hexacloud.core.ports.RunningGatewayPort;
-import hexacloud.core.server.HttpEngine;
 import hexacloud.core.server.ServerTransport;
 import hexacloud.core.server.route.RouteRegistry;
 import hexacloud.core.utils.common.JdkCompat;
@@ -103,11 +102,6 @@ public class L7TraceabilityHeadersIT {
     }
 
     @Test
-    public void testHttpTransportTraceabilityHeaders() throws Exception {
-        runTraceabilityTest(new HttpTransport(), false);
-    }
-
-    @Test
     public void testUndertowHttpTransportTraceabilityHeaders() throws Exception {
         runTraceabilityTest(new UndertowHttpTransport(), false);
     }
@@ -145,8 +139,7 @@ public class L7TraceabilityHeadersIT {
         gatewayBuilder.getCluster().setRequireToken(false);
         gatewayBuilder.getCluster().setRoutingMode(Cluster.RoutingMode.HYBRID);
         gatewayBuilder.registerServer(new ServerNode("trace-node", "http://127.0.0.1", backendPort, NodeStatus.ONLINE, false));
-        gatewayBuilder.httpEngine(HttpEngine.UNDERTOW)
-                .enableHttp(true);
+        gatewayBuilder.enableHttp(true);
 
         RunningGatewayPort gateway = gatewayBuilder.listen(basePort);
 
@@ -169,11 +162,6 @@ public class L7TraceabilityHeadersIT {
             gateway.stop();
             backendSocket.close();
         }
-    }
-
-    @Test
-    public void testXForwardedForConcatenationHttpTransport() throws Exception {
-        runTraceabilityTest(new HttpTransport(), true);
     }
 
     @Test

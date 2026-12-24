@@ -43,6 +43,7 @@ public final class Casts {
     public static final class Matcher {
 
         private final Object obj;
+
         private boolean matched;
 
         private Matcher(Object obj) {
@@ -72,7 +73,9 @@ public final class Casts {
     public static final class ValueMatcher<R> {
 
         private final Object obj;
+
         private boolean matched;
+
         private R result;
 
         private ValueMatcher(Object obj) {

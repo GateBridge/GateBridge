@@ -15,6 +15,7 @@ public class EventBusManager {
     }
 
     private final Map<Class<? extends Event>, List<EventListener<?>>> channels = new ConcurrentHashMap<>();
+
     private final List<EventListener<Event>> interceptors = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     public void addInterceptor(EventListener<Event> interceptor) {

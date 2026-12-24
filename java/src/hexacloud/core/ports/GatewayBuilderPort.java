@@ -153,9 +153,19 @@ public interface GatewayBuilderPort {
     GatewayBuilderPort timeout(int timeoutMs);
 
     /**
-     * Set the HTTP engine to use (JDK_DEFAULT or UNDERTOW).
+     * Enable or disable the authenticated management listener ({@code /v1/*} and {@code /metrics}).
      */
-    GatewayBuilderPort httpEngine(hexacloud.core.server.HttpEngine engine);
+    default GatewayBuilderPort adminEnabled(boolean enabled) {
+        return this;
+    }
+
+    /**
+     * Administration token required by the management listener. Without a token the
+     * management listener is not started.
+     */
+    default GatewayBuilderPort adminToken(String token) {
+        return this;
+    }
 
     /**
      * Set the performance profile (STANDARD or MAX_PERFORMANCE).

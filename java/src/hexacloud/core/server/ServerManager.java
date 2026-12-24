@@ -17,7 +17,6 @@ import hexacloud.core.server.route.RouteRegistry;
 import hexacloud.core.server.route.ClusterController;
 import hexacloud.core.utils.common.DebugUtils;
 import hexacloud.core.utils.concurrent.ThreadManager;
-import hexacloud.infra.server.HttpTransport;
 import hexacloud.infra.server.UndertowHttpTransport;
 import hexacloud.infra.server.TcpProxyTransport;
 import hexacloud.infra.server.TelnetTransport;
@@ -26,29 +25,51 @@ import hexacloud.infra.server.WsTransport;
 public class ServerManager implements ServerOperations {
 
     private final List<Cluster> clusters;
+
     protected final ClusterEventBusManager eventManager;
+
     private final RouteRegistry routeRegistry;
+
     private final List<ServerTransport> activeTransports = new CopyOnWriteArrayList<>();
+
     private final List<hexacloud.core.server.filter.HttpFilter> customFilters = new CopyOnWriteArrayList<>();
+
     private final List<RouteRule> routeRules = new CopyOnWriteArrayList<>();
+
     private final ConnectionRegistry connectionRegistry = new ConnectionRegistry();
+
     private ScheduledExecutorService sweeper;
     
     private boolean telnetEnabled = false;
+
     private boolean httpEnabled = false;
+
     private boolean wsEnabled = false;
+
     private boolean tcpProxyEnabled = false;
+
     private int port = ClusterConfig.DEFAULT_SERVER_PORT;
-    private hexacloud.core.server.HttpEngine httpEngine = hexacloud.core.server.HttpEngine.JDK_DEFAULT;
+
     private hexacloud.core.server.PerformanceProfile performanceProfile = hexacloud.core.server.PerformanceProfile.STANDARD;
+
     private hexacloud.core.ports.SslContextPort sslContextPort;
+
     private volatile int tcpSoTimeout = 30000;
+
     private volatile int httpIdleTimeoutMs = Integer.getInteger("gatebridge.http.idleTimeoutMs", 60000);
+
     private volatile int wsIdleTimeoutMs = Integer.getInteger("gatebridge.ws.idleTimeoutMs", 60000);
+
     private boolean tcpKeepAlive = true;
+
     private boolean adminEnabled = Boolean.parseBoolean(System.getProperty("gatebridge.admin.enabled", "true"));
+
     private String adminHost = System.getProperty("gatebridge.admin.host", "127.0.0.1");
+
     private int adminPort = Integer.getInteger("gatebridge.admin.port", 9090);
+
+    private String adminToken = resolveAdminToken();
+
     private hexacloud.infra.server.UndertowManagementTransport managementTransport;
 
     /**
@@ -74,6 +95,14 @@ public class ServerManager implements ServerOperations {
     /**
      * Convenience constructor for single-cluster usage (backward compatible).
      */
+    private static String resolveAdminToken() {
+        String token = System.getProperty("gatebridge.admin.token");
+        if (token == null || token.isBlank()) {
+            token = System.getenv("GB_ADMIN_TOKEN");
+        }
+        return token;
+    }
+
     public ServerManager(Cluster cluster, ClusterEventBusManager eventManager) {
         this(cluster != null ? Collections.singletonList(cluster) : Collections.<Cluster>emptyList(), eventManager);
     }
@@ -197,16 +226,6 @@ public class ServerManager implements ServerOperations {
         return tcpProxyEnabled;
     }
 
-    public hexacloud.core.server.HttpEngine getHttpEngine() {
-        return httpEngine;
-    }
-
-    public void setHttpEngine(hexacloud.core.server.HttpEngine httpEngine) {
-        if (httpEngine != null) {
-            this.httpEngine = httpEngine;
-        }
-    }
-
     public hexacloud.core.server.PerformanceProfile getPerformanceProfile() {
         return performanceProfile;
     }
@@ -273,6 +292,15 @@ public class ServerManager implements ServerOperations {
         return adminPort;
     }
 
+    public ServerManager setAdminToken(String token) {
+        this.adminToken = token;
+        return this;
+    }
+
+    public String getAdminToken() {
+        return adminToken;
+    }
+
     @Override
     public ServerManager listen(int port) {
         DebugUtils.info("ServerManager: Starting authorized protocol listeners on base port " + port + "...");
@@ -281,12 +309,16 @@ public class ServerManager implements ServerOperations {
         stopTransports();
 
         if (adminEnabled) {
-            try {
-                managementTransport = new hexacloud.infra.server.UndertowManagementTransport(adminHost, adminPort, routeRegistry);
-                managementTransport.start();
-                DebugUtils.info("Management Transport (Undertow) listening on " + adminHost + ":" + adminPort);
-            } catch (Exception e) {
-                DebugUtils.error("ServerManager", null, "Failed to start Management Transport on " + adminHost + ":" + adminPort + ": " + e.getMessage());
+            if (adminToken == null || adminToken.isBlank()) {
+                DebugUtils.info("Management API disabled: set gatebridge.admin.token (or GB_ADMIN_TOKEN) to enable " + adminHost + ":" + adminPort);
+            } else {
+                try {
+                    managementTransport = new hexacloud.infra.server.UndertowManagementTransport(adminHost, adminPort, routeRegistry, adminToken);
+                    managementTransport.start();
+                    DebugUtils.info("Management Transport (Undertow) listening on " + adminHost + ":" + adminPort + " (token required)");
+                } catch (Exception e) {
+                    DebugUtils.error("ServerManager", null, "Failed to start Management Transport on " + adminHost + ":" + adminPort + ": " + e.getMessage());
+                }
             }
         }
 
@@ -307,16 +339,8 @@ public class ServerManager implements ServerOperations {
         }
         
         if(httpEnabled) {
-            ServerTransport http;
-            if (httpEngine == hexacloud.core.server.HttpEngine.UNDERTOW) {
-                UndertowHttpTransport undertowHttp = new UndertowHttpTransport();
-                undertowHttp.setSslContext(this.sslContextPort);
-                http = undertowHttp;
-            } else {
-                HttpTransport jdkHttp = new HttpTransport();
-                jdkHttp.setSslContext(this.sslContextPort);
-                http = jdkHttp;
-            }
+            UndertowHttpTransport http = new UndertowHttpTransport();
+            http.setSslContext(this.sslContextPort);
             http.setPerformanceProfile(this.performanceProfile);
             http.setConnectionRegistry(this.connectionRegistry);
             http.setIdleTimeout(this.httpIdleTimeoutMs);

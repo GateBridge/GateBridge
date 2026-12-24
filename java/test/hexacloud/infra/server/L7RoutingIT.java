@@ -35,7 +35,7 @@ public class L7RoutingIT {
     private int backendPort2;
     private int gatewayPort;
 
-    private HttpTransport transport;
+    private UndertowHttpTransport transport;
     private Cluster testCluster;
 
     @BeforeEach
@@ -106,7 +106,7 @@ public class L7RoutingIT {
             out.print("fast_path_buffered_output:" + args);
         });
 
-        transport = new HttpTransport();
+        transport = new UndertowHttpTransport();
         transport.listen(gatewayPort, registry, JdkCompat.immutableList(testCluster), new ArrayList<>());
 
         waitUntilRunning(transport);
@@ -235,7 +235,7 @@ public class L7RoutingIT {
         }
     }
 
-    private void waitUntilRunning(HttpTransport transport) throws Exception {
+    private void waitUntilRunning(UndertowHttpTransport transport) throws Exception {
         long deadline = System.currentTimeMillis() + 2000;
         while (!transport.isRunning() && System.currentTimeMillis() < deadline) {
             Thread.sleep(10);

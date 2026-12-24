@@ -14,6 +14,7 @@ public class DualListenerIntegrationIT {
     private LocalGatewayAdapter gateway;
     private final int dataPort = 4091;
     private final int adminPort = 9091;
+    private final String adminToken = "test-admin-token";
 
     @BeforeEach
     void setUp() {
@@ -21,6 +22,7 @@ public class DualListenerIntegrationIT {
                 .port(dataPort)
                 .adminPort(adminPort)
                 .adminHost("127.0.0.1")
+                .adminToken(adminToken)
                 .build();
         gateway.start();
     }
@@ -38,7 +40,11 @@ public class DualListenerIntegrationIT {
         URL adminUrl = new URL("http://127.0.0.1:" + adminPort + "/v1/get_nodes_json");
         HttpURLConnection adminConn = (HttpURLConnection) adminUrl.openConnection();
         adminConn.setRequestMethod("GET");
-        assertEquals(200, adminConn.getResponseCode());
+        assertEquals(401, adminConn.getResponseCode(), "Admin endpoint must reject requests without a token");
+        HttpURLConnection authorizedConn = (HttpURLConnection) adminUrl.openConnection();
+        authorizedConn.setRequestMethod("GET");
+        authorizedConn.setRequestProperty("Authorization", "Bearer " + adminToken);
+        assertEquals(200, authorizedConn.getResponseCode());
 
         // Data Port check -> 404 Not Found
         URL dataUrl = new URL("http://127.0.0.1:" + dataPort + "/v1/get_nodes_json");

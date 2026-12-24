@@ -46,12 +46,17 @@ public final class GateBridgeTuiApp implements App<GateBridgeTuiApp.Model> {
     }
 
     private static final String REFRESH_TAG = "gatebridge-refresh";
+
     private static final Duration REFRESH_INTERVAL = Duration.ofMillis(500);
 
     private final TerminalUI tui;
+
     private final DashboardViewRenderer dashboard;
+
     private final ClusterDetailViewRenderer clusterDetail;
+
     private final FullLogsViewRenderer fullLogs;
+
     private final NodeConfigViewRenderer nodeConfig;
 
     public GateBridgeTuiApp(TerminalUI tui) {

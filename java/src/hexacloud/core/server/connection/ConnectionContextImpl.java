@@ -12,13 +12,21 @@ import hexacloud.core.utils.common.DebugUtils;
 public class ConnectionContextImpl implements ConnectionContext {
 
     private final String connectionId;
+
     private final String protocol;
+
     private final String remoteAddress;
+
     private final long connectedAtMs;
+
     private final AtomicLong lastActiveMs;
+
     private final AtomicLong lastHeartbeatNanos = new AtomicLong(Long.MIN_VALUE);
+
     private final AtomicLong lastTouchWriteMs = new AtomicLong(Long.MIN_VALUE);
+
     private final AtomicBoolean alive;
+
     private final Runnable onClose;
 
     public ConnectionContextImpl(String connectionId, String protocol, String remoteAddress, Runnable onClose) {

@@ -15,6 +15,7 @@ import hexacloud.core.utils.common.DebugUtils;
 public class ClusterManager implements ClusterListener, ClusterOperations {
 
     private final Cluster cluster;
+
     protected final ClusterEventBusManager eventManager;
 
     public ClusterManager(Cluster cluster, ClusterEventBusManager eventManager) {

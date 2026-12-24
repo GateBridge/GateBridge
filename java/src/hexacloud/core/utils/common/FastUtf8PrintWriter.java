@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
  */
 public class FastUtf8PrintWriter extends PrintWriter {
     private static final int DEFAULT_INITIAL_CAPACITY = 512;
+
     private static final int MAX_RETAINED_CAPACITY = 16 * 1024;
 
     private final Sink sink;
@@ -90,8 +91,11 @@ public class FastUtf8PrintWriter extends PrintWriter {
 
     private static final class Sink extends Writer {
         private byte[] buffer;
+
         private int count;
+
         private final int initialCapacity;
+
         private char pendingHigh;
 
         private Sink(int initialCapacity) {

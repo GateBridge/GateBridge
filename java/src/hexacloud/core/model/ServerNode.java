@@ -7,25 +7,43 @@ package hexacloud.core.model;
  */
 public class ServerNode {
     private final String id;
+
     private final String name;
+
     private final String host;
+
     private final String hostWithoutProtocol;
+
     private final int port;
+
     private final NodeStatus status;
+
     private final boolean isExternal;
+
     private final PingProtocol pingProtocol;
+
     private final String pingPath;
+
     private final String pingHeaderName;
+
     private final String pingHeaderValue;
+
     private final boolean isDynamic;
+
     private final boolean telemetryOnly;
+
     private final RoutingProtocol routingProtocol;
+
     private final int consecutiveFailures;
+
     private final int consecutiveSuccesses;
 
     private volatile int latencyMs = 0;
+
     private volatile double cpuUsage = 0.0;
+
     private volatile double ramUsage = 0.0;
+
     private volatile String runtime = "";
 
     /**

@@ -26,28 +26,44 @@ import hexacloud.core.server.route.RouteRule;
 public class LocalGatewayAdapter implements GatewayBuilderPort, RunningGatewayPort {
 
     private final Map<String, ClusterManager> clusterManagers = new ConcurrentHashMap<>();
+
     private final ClusterEventBusManager clusterEventManager;
+
     private final ThreadPingScheduler schedulerPing;
+
     private String activeClusterName;
+
     private ServerManager serverManager;
+
     private int port = ClusterConfig.DEFAULT_SERVER_PORT;
+
     private int adminPort = Integer.getInteger("gatebridge.admin.port", 9090);
+
     private String adminHost = System.getProperty("gatebridge.admin.host", "127.0.0.1");
+
     private boolean adminEnabled = Boolean.parseBoolean(System.getProperty("gatebridge.admin.enabled", "true"));
+
     private boolean running = false;
+
     private String gatewayName;
+
     private boolean tcpProxyEnabled = false;
-    private hexacloud.core.server.HttpEngine httpEngine = hexacloud.core.server.HttpEngine.JDK_DEFAULT;
+
     private hexacloud.core.server.PerformanceProfile performanceProfile = hexacloud.core.server.PerformanceProfile.STANDARD;
+
+    private String adminToken = System.getProperty("gatebridge.admin.token", System.getenv("GB_ADMIN_TOKEN"));
+
     private hexacloud.core.ports.SslContextPort sslContextPort;
+
     private int tcpSoTimeout = 30000;
+
     private boolean tcpKeepAlive = true;
+
     private final List<String> scanPackages = new ArrayList<>();
 
     public static LocalGatewayAdapter builder() {
         LocalGatewayAdapter adapter = new LocalGatewayAdapter("default-gateway");
         adapter.enableHttp(true);
-        adapter.httpEngine(hexacloud.core.server.HttpEngine.UNDERTOW);
         return adapter;
     }
 
@@ -117,10 +133,20 @@ public class LocalGatewayAdapter implements GatewayBuilderPort, RunningGatewayPo
         return this;
     }
 
+    @Override
     public LocalGatewayAdapter adminEnabled(boolean enabled) {
         this.adminEnabled = enabled;
         if (this.serverManager != null) {
             this.serverManager.setAdminEnabled(enabled);
+        }
+        return this;
+    }
+
+    @Override
+    public LocalGatewayAdapter adminToken(String token) {
+        this.adminToken = token;
+        if (this.serverManager != null) {
+            this.serverManager.setAdminToken(token);
         }
         return this;
     }
@@ -259,7 +285,6 @@ public class LocalGatewayAdapter implements GatewayBuilderPort, RunningGatewayPo
     private void ensureServerManagerInitialized() {
         if(this.serverManager == null) {
             this.serverManager = new ServerManager(getClusters(), this.clusterEventManager);
-            this.serverManager.setHttpEngine(this.httpEngine);
             this.serverManager.setPerformanceProfile(this.performanceProfile);
             this.serverManager.enableTcpProxy(this.tcpProxyEnabled);
             this.serverManager.tcpSoTimeout(this.tcpSoTimeout);
@@ -267,6 +292,7 @@ public class LocalGatewayAdapter implements GatewayBuilderPort, RunningGatewayPo
             this.serverManager.setAdminPort(this.adminPort);
             this.serverManager.setAdminHost(this.adminHost);
             this.serverManager.setAdminEnabled(this.adminEnabled);
+            this.serverManager.setAdminToken(this.adminToken);
         }
     }
 
@@ -336,7 +362,12 @@ public class LocalGatewayAdapter implements GatewayBuilderPort, RunningGatewayPo
 
         System.out.println("=================================================");
         System.out.println("GATEBRIDGE NODE STARTED: " + getGatewayName());
-        System.out.println("Admin Port: " + getPort());
+        boolean adminActive = this.serverManager.isAdminEnabled()
+                && this.serverManager.getAdminToken() != null
+                && !this.serverManager.getAdminToken().isBlank();
+        System.out.println("Admin Endpoint: " + (adminActive
+                ? this.serverManager.getAdminHost() + ":" + this.serverManager.getAdminPort() + " (token required)"
+                : "disabled"));
         System.out.println("Transports: HTTP=" + isHttpEnabled() + ", WS=" + isWsEnabled() + ", Telnet=" + isTelnetEnabled() + ", TCP Proxy=" + this.serverManager.isTcpProxyEnabled());
         System.out.println("Active Clusters:");
         for (Cluster cluster : getClusters()) {
@@ -493,17 +524,6 @@ public class LocalGatewayAdapter implements GatewayBuilderPort, RunningGatewayPo
     @Override
     public LocalGatewayAdapter timeout(int timeoutMs) {
         requireActiveCluster().setTimeoutMs(timeoutMs);
-        return this;
-    }
-
-    @Override
-    public LocalGatewayAdapter httpEngine(hexacloud.core.server.HttpEngine engine) {
-        if (engine != null) {
-            this.httpEngine = engine;
-            if (this.serverManager != null) {
-                this.serverManager.setHttpEngine(engine);
-            }
-        }
         return this;
     }
 

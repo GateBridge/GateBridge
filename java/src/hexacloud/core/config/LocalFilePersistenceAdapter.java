@@ -22,6 +22,7 @@ import hexacloud.core.utils.common.DebugUtils;
 public class LocalFilePersistenceAdapter implements ClusterPersistencePort {
 
     private boolean stateLoaded = false;
+
     private boolean loading = false;
 
     @Override

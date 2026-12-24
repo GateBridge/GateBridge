@@ -12,22 +12,39 @@ import hexacloud.core.model.ServerNode;
 public final class NodeView {
 
     private final String id;
+
     private final String name;
+
     private final String host;
+
     private final int port;
+
     private final NodeStatus status;
+
     private final boolean isExternal;
+
     private final PingProtocol pingProtocol;
+
     private final String pingPath;
+
     private final String pingHeaderName;
+
     private final String pingHeaderValue;
+
     private final boolean isDynamic;
+
     private final boolean telemetryOnly;
+
     private final RoutingProtocol routingProtocol;
+
     private final int latencyMs;
+
     private final double cpuUsage;
+
     private final double ramUsage;
+
     private final String runtime;
+
     private final String role;
 
     public NodeView(String id, String name, String host, int port, NodeStatus status,
@@ -81,32 +98,41 @@ public final class NodeView {
     }
 
     public String id() { return id; }
+
     public String getId() { return id; }
 
     public String name() { return name; }
+
     public String getName() { return name; }
 
     public String host() { return host; }
+
     public String getHost() { return host; }
 
     public int port() { return port; }
+
     public int getPort() { return port; }
 
     public NodeStatus status() { return status; }
+
     public NodeStatus getStatus() { return status; }
 
     public boolean isExternal() { return isExternal; }
 
     public PingProtocol pingProtocol() { return pingProtocol; }
+
     public PingProtocol getPingProtocol() { return pingProtocol; }
 
     public String pingPath() { return pingPath; }
+
     public String getPingPath() { return pingPath; }
 
     public String pingHeaderName() { return pingHeaderName; }
+
     public String getPingHeaderName() { return pingHeaderName; }
 
     public String pingHeaderValue() { return pingHeaderValue; }
+
     public String getPingHeaderValue() { return pingHeaderValue; }
 
     public boolean isDynamic() { return isDynamic; }
@@ -114,22 +140,29 @@ public final class NodeView {
     public boolean telemetryOnly() { return telemetryOnly; }
 
     public RoutingProtocol routingProtocol() { return routingProtocol; }
+
     public RoutingProtocol getRoutingProtocol() { return routingProtocol; }
 
     public int latencyMs() { return latencyMs; }
+
     public int getLatencyMs() { return latencyMs; }
 
     public double cpuUsage() { return cpuUsage; }
+
     public double getCpuUsage() { return cpuUsage; }
 
     public double ramUsage() { return ramUsage; }
+
     public double getRamUsage() { return ramUsage; }
 
     public String runtime() { return runtime; }
+
     public String getRuntime() { return runtime; }
 
     public String role() { return role; }
+
     public String getRole() { return role; }
+
     public String nodeRole() { return role; }
 
     public String getFullHost() {

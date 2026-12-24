@@ -29,25 +29,15 @@ public class PathResolverTest {
     }
 
     @Test
-    public void testFastPathRouteRegistration() {
+    public void testLocalRouteRegistration() {
         RouteRegistry registry = new RouteRegistry();
         registry.registerController(new RouteController() {
-            @RouteMapping(value = "/hello", fastPath = true)
+            @RouteMapping(value = "/hello")
             public void test(String args, java.io.PrintWriter out) {}
         });
 
         RouteResolution res = PathResolver.resolve("/hello", "localhost", registry);
         assertTrue(res.isLocal());
-        assertTrue(registry.isRouteFastPath(res.localRouteName()));
-
-        RouteRegistry otherRegistry = new RouteRegistry();
-        otherRegistry.registerController(new RouteController() {
-            @RouteMapping(value = "/slow")
-            public void test(String args, java.io.PrintWriter out) {}
-        });
-
-        RouteResolution slowRes = PathResolver.resolve("/slow", "localhost", otherRegistry);
-        assertTrue(slowRes.isLocal());
-        assertFalse(otherRegistry.isRouteFastPath(slowRes.localRouteName()));
+        assertEquals("/HELLO", res.localRouteName());
     }
 }

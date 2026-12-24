@@ -19,8 +19,11 @@ public class UndertowHttpResponseImpl implements HttpResponse {
     }
 
     private final HttpServerExchange exchange;
+
     private PrintWriter writer;
+
     private FastUtf8PrintWriter fastWriter;
+
     private boolean statusSet = false;
 
     public UndertowHttpResponseImpl(HttpServerExchange exchange) {

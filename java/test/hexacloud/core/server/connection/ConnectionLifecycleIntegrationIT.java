@@ -41,10 +41,14 @@ public class ConnectionLifecycleIntegrationIT {
 
     private String originalSinglePortProp;
 
+    private String originalSocketLifecycleProp;
+
     @BeforeEach
     public void setUp() throws Exception {
         originalSinglePortProp = System.getProperty("gatebridge.admin.legacy.singleport");
+        originalSocketLifecycleProp = System.getProperty("gatebridge.socket.lifecycle.enabled");
         System.setProperty("gatebridge.admin.legacy.singleport", "true");
+        System.setProperty("gatebridge.socket.lifecycle.enabled", "false");
         testCluster = new Cluster("lifecycle-test-cluster");
         testCluster.setRoutingMode(Cluster.RoutingMode.HYBRID);
         testCluster.setRequireToken(false);
@@ -102,6 +106,11 @@ public class ConnectionLifecycleIntegrationIT {
             System.setProperty("gatebridge.admin.legacy.singleport", originalSinglePortProp);
         } else {
             System.clearProperty("gatebridge.admin.legacy.singleport");
+        }
+        if (originalSocketLifecycleProp != null) {
+            System.setProperty("gatebridge.socket.lifecycle.enabled", originalSocketLifecycleProp);
+        } else {
+            System.clearProperty("gatebridge.socket.lifecycle.enabled");
         }
     }
 

@@ -11,7 +11,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public class HttpBenchmarkClient {
     private final HttpClient httpClient;
+
     private final MetricsCollector metricsCollector;
+
     private final Duration timeout;
 
     public HttpBenchmarkClient(MetricsCollector metricsCollector) {

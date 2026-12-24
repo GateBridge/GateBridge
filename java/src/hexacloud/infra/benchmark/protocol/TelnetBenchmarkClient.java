@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public class TelnetBenchmarkClient {
     private final MetricsCollector metricsCollector;
+
     private final int timeoutMs;
 
     public TelnetBenchmarkClient(MetricsCollector metricsCollector) {

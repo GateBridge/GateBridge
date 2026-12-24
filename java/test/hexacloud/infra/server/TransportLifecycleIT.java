@@ -31,7 +31,6 @@ public class TransportLifecycleIT {
         switch (kind) {
             case "tcp": return new TcpProxyTransport();
             case "ws": return new WsTransport();
-            case "http": return new HttpTransport();
             case "undertow": return new UndertowHttpTransport();
             case "telnet": return new TelnetTransport();
             default: throw new IllegalArgumentException(kind);
@@ -40,7 +39,7 @@ public class TransportLifecycleIT {
 
     @Test
     public void testListenBindsSynchronouslyAndStopReleasesPortForEveryTransport() throws Exception {
-        for (String kind : new String[]{"tcp", "ws", "http", "undertow", "telnet"}) {
+        for (String kind : new String[]{"tcp", "ws", "undertow", "telnet"}) {
             int port = freePort();
             ServerTransport transport = newTransport(kind);
             try {
@@ -66,7 +65,7 @@ public class TransportLifecycleIT {
 
     @Test
     public void testBindFailurePropagatesAndLeavesTransportStopped() throws Exception {
-        for (String kind : new String[]{"tcp", "ws", "http", "undertow", "telnet"}) {
+        for (String kind : new String[]{"tcp", "ws", "undertow", "telnet"}) {
             int port = freePort();
             try (ServerSocket occupied = new ServerSocket(port)) {
                 ServerTransport transport = newTransport(kind);
@@ -83,7 +82,7 @@ public class TransportLifecycleIT {
 
     @Test
     public void testStopBeforeListenAndRepeatedStopAreSafe() {
-        for (String kind : new String[]{"tcp", "ws", "http", "undertow", "telnet"}) {
+        for (String kind : new String[]{"tcp", "ws", "undertow", "telnet"}) {
             ServerTransport transport = newTransport(kind);
             assertFalse(transport.isRunning());
             assertDoesNotThrow(transport::stop);

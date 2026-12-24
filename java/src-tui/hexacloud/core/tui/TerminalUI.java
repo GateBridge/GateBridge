@@ -24,23 +24,34 @@ import hexacloud.core.ports.RunningGatewayPort;
 public class TerminalUI implements hexacloud.core.ports.TerminalUiPort {
 
     private String displayName;
+
     private final TuiState state = new TuiState();
 
     private final TuiKeyHandler keyHandler;
+
     private final TuiPrompts prompts;
 
     // Feature Flags
     private boolean readOnly = false;
+
     private boolean gatewayManagementEnabled = true;
+
     private boolean clusterManagementEnabled = true;
+
     private boolean nodeManagementEnabled = true;
+
     private boolean nodeConfigurationEnabled = true;
+
     private boolean tokenManagementEnabled = true;
+
     private boolean redirectSystemOut = false;
+
     private boolean isToggleMode = false;
 
     private static final Map<String, RunningGatewayPort> activeGateways = new ConcurrentHashMap<>();
+
     private static final Map<String, Integer> gatewayPorts = new ConcurrentHashMap<>();
+
     private volatile Program<GateBridgeTuiApp.Model> program;
 
     /** Asks the running TUI to refresh; safe to call from any thread. */

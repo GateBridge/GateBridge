@@ -48,15 +48,23 @@ public final class TuiPrompt {
     }
 
     private final String title;
+
     private final List<String> introLines;
+
     private final List<Step> steps;
+
     private final Function<Map<String, String>, Outcome> onComplete;
 
     private int stepIndex;
+
     private final Map<String, String> answers = new LinkedHashMap<>();
+
     private TextInput.State input;
+
     private String resultMessage;
+
     private boolean finished;
+
     private TuiPrompt nextFlow;
 
     public TuiPrompt(String title, List<Step> steps,

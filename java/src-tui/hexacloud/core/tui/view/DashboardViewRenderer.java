@@ -29,6 +29,7 @@ import hexacloud.core.utils.common.DebugUtils;
  */
 public class DashboardViewRenderer {
     private final TerminalUI tui;
+
     private static boolean cpuErrorLogged = false;
 
     public DashboardViewRenderer(TerminalUI tui) {

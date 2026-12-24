@@ -12,6 +12,7 @@ import hexacloud.core.utils.common.DebugUtils;
 public class EnvLoader {
 
     private static final Properties properties = new Properties();
+
     private static final Map<String, String> configCache = new ConcurrentHashMap<>();
 
     static {

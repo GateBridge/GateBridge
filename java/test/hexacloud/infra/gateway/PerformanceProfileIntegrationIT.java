@@ -4,7 +4,6 @@ import hexacloud.core.cluster.ClusterRegistry;
 import hexacloud.core.ports.GatewayBuilderPort;
 import hexacloud.core.server.PerformanceProfile;
 import hexacloud.core.server.ServerManager;
-import hexacloud.infra.server.HttpTransport;
 import hexacloud.infra.server.UndertowHttpTransport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -73,9 +72,7 @@ public class PerformanceProfileIntegrationIT {
             assertFalse(activeTransports.isEmpty(), "Active transports list should not be empty");
 
             for (Object transport : activeTransports) {
-                if (transport instanceof HttpTransport) {
-                    assertEquals(PerformanceProfile.BALANCED_1GB, ((HttpTransport) transport).getPerformanceProfile());
-                } else if (transport instanceof UndertowHttpTransport) {
+                if (transport instanceof UndertowHttpTransport) {
                     assertEquals(PerformanceProfile.BALANCED_1GB, ((UndertowHttpTransport) transport).getPerformanceProfile());
                 }
             }
@@ -86,9 +83,7 @@ public class PerformanceProfileIntegrationIT {
             assertEquals(PerformanceProfile.RESILIENT, serverManager.getPerformanceProfile());
 
             for (Object transport : activeTransports) {
-                if (transport instanceof HttpTransport) {
-                    assertEquals(PerformanceProfile.RESILIENT, ((HttpTransport) transport).getPerformanceProfile());
-                } else if (transport instanceof UndertowHttpTransport) {
+                if (transport instanceof UndertowHttpTransport) {
                     assertEquals(PerformanceProfile.RESILIENT, ((UndertowHttpTransport) transport).getPerformanceProfile());
                 }
             }
@@ -100,9 +95,7 @@ public class PerformanceProfileIntegrationIT {
             assertEquals(String.valueOf(PerformanceProfile.MAX_PERFORMANCE.getConnectionPoolSize()), System.getProperty("jdk.httpclient.connectionPoolSize"));
 
             for (Object transport : activeTransports) {
-                if (transport instanceof HttpTransport) {
-                    assertEquals(PerformanceProfile.MAX_PERFORMANCE, ((HttpTransport) transport).getPerformanceProfile());
-                } else if (transport instanceof UndertowHttpTransport) {
+                if (transport instanceof UndertowHttpTransport) {
                     assertEquals(PerformanceProfile.MAX_PERFORMANCE, ((UndertowHttpTransport) transport).getPerformanceProfile());
                 }
             }

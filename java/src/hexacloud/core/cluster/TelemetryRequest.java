@@ -18,15 +18,25 @@ import hexacloud.core.utils.common.StrUtils;
  */
 public class TelemetryRequest {
     private String host;
+
     private int port;
+
     private Double cpu;
+
     private Double ram;
+
     private String lang;
+
     private Integer latency;
+
     private String statusStr;
+
     private String eventName;
+
     private String eventProtocol;
+
     private String eventFormat;
+
     private Map<String, String> eventAttributes;
 
     private TelemetryRequest() {}

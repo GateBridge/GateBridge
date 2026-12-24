@@ -5,7 +5,9 @@ import java.util.function.BiConsumer;
 
 public class HttpFilterChainImpl implements HttpFilterChain {
     private final List<HttpFilter> filters;
+
     private final BiConsumer<HttpRequest, HttpResponse> routeHandler;
+
     private int index = 0;
 
     public HttpFilterChainImpl(List<HttpFilter> filters, BiConsumer<HttpRequest, HttpResponse> routeHandler) {

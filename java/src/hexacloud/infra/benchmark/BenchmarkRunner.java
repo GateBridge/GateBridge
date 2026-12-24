@@ -23,12 +23,19 @@ public class BenchmarkRunner {
 
     public static class Config {
         private String mode = "quick";
+
         private String protocol = "http";
+
         private String target = null;
+
         private boolean helpRequested = false;
+
         private int warmupSeconds = 3;
+
         private int durationSeconds = 10;
+
         private int runs = 3;
+
         private int cap = 1500;
 
         public String getMode() {
@@ -136,24 +143,43 @@ public class BenchmarkRunner {
 
     public static class StepResult {
         private final int stepIndex;
+
         private final int concurrency;
+
         private final long totalRequests;
+
         private final long goodputRequests;
+
         private final long cap503Requests;
+
         private final long otherErrorRequests;
+
         private final long errorRequests;
+
         private final double throughputRps;
+
         private final double goodputRps;
+
         private final long p50LatencyMs;
+
         private final long p90LatencyMs;
+
         private final long p95LatencyMs;
+
         private final long p99LatencyMs;
+
         private final long p999LatencyMs;
+
         private final double errorPercentage;
+
         private final boolean stopped;
+
         private final String status;
+
         private final SystemMetricsCollector.MetricsDelta systemMetrics;
+
         private final double cpuPercent;
+
         private final long heapUsedMb;
 
         public StepResult(int stepIndex, int concurrency, long totalRequests, long goodputRequests,
@@ -192,37 +218,65 @@ public class BenchmarkRunner {
         }
 
         public int getStepIndex() { return stepIndex; }
+
         public int getConcurrency() { return concurrency; }
+
         public long getTotalRequests() { return totalRequests; }
+
         public long getGoodputRequests() { return goodputRequests; }
+
         public long getCap503Requests() { return cap503Requests; }
+
         public long getOtherErrorRequests() { return otherErrorRequests; }
+
         public long getErrorRequests() { return errorRequests; }
+
         public double getThroughputRps() { return throughputRps; }
+
         public double getGoodputRps() { return goodputRps; }
+
         public long getP50LatencyMs() { return p50LatencyMs; }
+
         public long getP90LatencyMs() { return p90LatencyMs; }
+
         public long getP95LatencyMs() { return p95LatencyMs; }
+
         public long getP99LatencyMs() { return p99LatencyMs; }
+
         public long getP999LatencyMs() { return p999LatencyMs; }
+
         public double getErrorPercentage() { return errorPercentage; }
+
         public boolean isStopped() { return stopped; }
+
         public String getStatus() { return status; }
+
         public SystemMetricsCollector.MetricsDelta getSystemMetrics() { return systemMetrics; }
+
         public double getCpuPercent() { return cpuPercent; }
+
         public long getHeapUsedMb() { return heapUsedMb; }
     }
 
     public static class BenchmarkResult {
         private final String mode;
+
         private final String protocol;
+
         private final String target;
+
         private final List<StepResult> steps;
+
         private final List<StepResult> comparisonSteps;
+
         private final int maxStableConcurrency;
+
         private final double maxStableRps;
+
         private final String bottleneckInfo;
+
         private final SystemMetricsCollector.EnvironmentInfo environmentInfo;
+
         private final String saturationAnalysis;
 
         public BenchmarkResult(String mode, String protocol, String target, List<StepResult> steps,
@@ -253,14 +307,23 @@ public class BenchmarkRunner {
         }
 
         public String getMode() { return mode; }
+
         public String getProtocol() { return protocol; }
+
         public String getTarget() { return target; }
+
         public List<StepResult> getSteps() { return steps; }
+
         public List<StepResult> getComparisonSteps() { return comparisonSteps; }
+
         public int getMaxStableConcurrency() { return maxStableConcurrency; }
+
         public double getMaxStableRps() { return maxStableRps; }
+
         public String getBottleneckInfo() { return bottleneckInfo; }
+
         public SystemMetricsCollector.EnvironmentInfo getEnvironmentInfo() { return environmentInfo; }
+
         public String getSaturationAnalysis() { return saturationAnalysis; }
     }
 
@@ -344,6 +407,7 @@ public class BenchmarkRunner {
     }
 
     public static final double DEFAULT_MAX_ERROR_RATE_PERCENT = 1.0;
+
     public static final long DEFAULT_MAX_P99_LATENCY_MS = 2000L;
 
     public static boolean isStoppingCondition(double errorPercentage, long p99LatencyMs) {
@@ -605,18 +669,31 @@ public class BenchmarkRunner {
 
     public static class RunMetrics {
         public final long totalReqs;
+
         public final long goodputReqs;
+
         public final long cap503Reqs;
+
         public final long otherErrReqs;
+
         public final long errReqs;
+
         public final double throughputRps;
+
         public final double goodputRps;
+
         public final long p50;
+
         public final long p90;
+
         public final long p95;
+
         public final long p99;
+
         public final long p999;
+
         public final double errorPct;
+
         public final SystemMetricsCollector.MetricsDelta systemMetrics;
 
         public RunMetrics(long totalReqs, long goodputReqs, long cap503Reqs, long otherErrReqs, long errReqs,

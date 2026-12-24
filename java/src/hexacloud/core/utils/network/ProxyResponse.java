@@ -6,7 +6,9 @@ import java.util.List;
 
 public class ProxyResponse {
     private final int statusCode;
+
     private final Map<String, List<String>> headers;
+
     private final InputStream bodyStream;
 
     public ProxyResponse(int statusCode, Map<String, List<String>> headers, InputStream bodyStream) {
@@ -16,6 +18,8 @@ public class ProxyResponse {
     }
 
     public int statusCode() { return statusCode; }
+
     public Map<String, List<String>> headers() { return headers; }
+
     public InputStream bodyStream() { return bodyStream; }
 }

@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-public class JdkHttpProxyClientTest {
+public class PooledHttpProxyClientTest {
 
     private HttpServer server;
     private int port;
@@ -48,7 +48,7 @@ public class JdkHttpProxyClientTest {
 
     @Test
     public void testPersistentConnectionExecution() throws Exception {
-        JdkHttpProxyClient client = new JdkHttpProxyClient();
+        PooledHttpProxyClient client = new PooledHttpProxyClient();
         String targetUrl = "http://127.0.0.1:" + port + "/test";
 
         ProxyResponse resp1 = client.execute(targetUrl, "GET", new HashMap<>(), null, 2000);

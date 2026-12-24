@@ -29,24 +29,39 @@ public class Cluster {
     }
 
     private final ConcurrentHashMap<String, ServerNode> cluster;
+
     private final ConcurrentHashMap<String, ServerNode> nodesByHostPort = new ConcurrentHashMap<>();
+
     private final ConcurrentHashMap<String, AtomicInteger> nodeFailureCounters = new ConcurrentHashMap<>();
+
     private volatile List<ServerNode> snapshot = Collections.emptyList();
+
     private final ClusterEventBusManager eventManager;
+
     private final ClusterSecurityManager securityManager;
+
     private final RouteRegistry routeRegistry;
+
     private final ReentrantLock lock = new ReentrantLock();
+
     private final java.util.concurrent.atomic.AtomicInteger roundRobinIdx = new java.util.concurrent.atomic.AtomicInteger(0);
 
     private String clusterName = ClusterConfig.DEFAULT_CLUSTER_NAME;
+
     private String clusterUri = ClusterConfig.DEFAULT_CLUSTER_URI;
+
     private List<ServerNode> tempCluster;
+
     private volatile boolean batchMode = false;
+
     private volatile RoutingMode routingMode = RoutingMode.TELEMETRY_ONLY;
 
     private final java.util.Set<String> staticNodes = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     private final java.util.Set<String> persistedStaticNodes = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     private final java.util.Set<String> registeredStaticNodesThisRun = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     private boolean bootstrapMode = true;
 
     public java.util.Set<String> getStaticNodes() {
@@ -322,6 +337,7 @@ public class Cluster {
                  || n.routingProtocol() == hexacloud.core.model.RoutingProtocol.GRPC);
     }
     // this method ok
+
     public void updateStatusServer(String nodeId, NodeStatus status) {
         lock.lock();
         try {

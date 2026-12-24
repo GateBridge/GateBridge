@@ -23,19 +23,33 @@ import hexacloud.core.utils.common.DebugUtils;
 final class TuiPanels {
 
     static final Style PLAIN = Style.of();
+
     static final Style WHITE_BOLD = Style.of().bold().fg(Color.ansi(15));
+
     static final Style GREEN = Style.of().fg(Color.ansi(2));
+
     static final Style RED = Style.of().fg(Color.ansi(1));
+
     static final Style YELLOW = Style.of().fg(Color.ansi(3));
+
     static final Style CYAN = Style.of().fg(Color.ansi(6));
+
     static final Style MAGENTA = Style.of().fg(Color.ansi(5));
+
     static final Style GRAY = Style.of().fg(Color.ansi(8));
+
     static final Style MUTED = GRAY;
+
     static final Color ACCENT_COLOR = Color.hex("#a855f7");
+
     static final Style ACCENT = Style.of().fg(ACCENT_COLOR);
+
     static final Style ACCENT_BOLD = Style.of().bold().fg(ACCENT_COLOR);
+
     static final Style BORDER = Style.of().fg(Color.indexed(240));
+
     static final Style SELECTED = Style.of().bold().bg(Color.indexed(238));
+
     static final Style SELECTED_FOCUSED = Style.of().bold().bg(Color.indexed(54));
 
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm:ss");

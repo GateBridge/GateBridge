@@ -24,8 +24,11 @@ public final class HttpClientPoolConfig {
     private static final String STARTUP_EXPLICIT_VALUE = System.getProperty(POOL_SIZE_PROPERTY);
 
     private static boolean poolInitialized = false;
+
     private static boolean startupLogged = false;
+
     private static boolean frozenWarningLogged = false;
+
     private static String lastAppliedValue = STARTUP_EXPLICIT_VALUE;
 
     private HttpClientPoolConfig() {

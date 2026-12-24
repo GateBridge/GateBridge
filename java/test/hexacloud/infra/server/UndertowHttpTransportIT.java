@@ -258,6 +258,32 @@ public class UndertowHttpTransportIT {
     }
 
     @Test
+    public void testHealthAndReadyEndpoints() throws Exception {
+        int port = findFreePort();
+        UndertowHttpTransport transport = new UndertowHttpTransport();
+        transport.listen(port, new RouteRegistry(), Collections.emptyList(), Collections.emptyList());
+        try {
+            HttpClient client = HttpClient.newHttpClient();
+            HttpResponse<String> health = client.send(HttpRequest.newBuilder()
+                    .uri(URI.create("http://127.0.0.1:" + port + "/health"))
+                    .GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, health.statusCode());
+            assertTrue(health.body().contains("UP"));
+            assertTrue(health.headers().firstValue("Content-Type").orElse("").startsWith("application/json"));
+
+            HttpResponse<String> ready = client.send(HttpRequest.newBuilder()
+                    .uri(URI.create("http://127.0.0.1:" + port + "/ready"))
+                    .GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, ready.statusCode());
+            assertTrue(ready.body().contains("READY"));
+            assertTrue(hexacloud.core.server.GatewayMetrics.isReady());
+        } finally {
+            transport.stop();
+        }
+        assertFalse(hexacloud.core.server.GatewayMetrics.isReady());
+    }
+
+    @Test
     public void testSetPerformanceProfile() {
         UndertowHttpTransport transport = new UndertowHttpTransport();
         assertDoesNotThrow(() -> transport.setPerformanceProfile(hexacloud.core.server.PerformanceProfile.BALANCED_1GB));
@@ -267,15 +293,14 @@ public class UndertowHttpTransportIT {
     }
 
     public static class FastJsonController implements hexacloud.core.server.route.RouteController {
-        @hexacloud.core.server.route.RouteMapping(value = "/fast-json", fastPath = true)
+        @hexacloud.core.server.route.RouteMapping(value = "/fast-json")
         public void fastJson(String args, java.io.PrintWriter out) {
             out.print("{\"ok\":true}");
         }
     }
 
     @Test
-    public void testFastPathRouteDetectsJsonContentType() throws Exception {
-        System.setProperty("gatebridge.fastpath.enabled", "true");
+    public void testControllerRouteDetectsJsonContentType() throws Exception {
         System.setProperty("gatebridge.admin.legacy.singleport", "true");
 
         UndertowHttpTransport transport = new UndertowHttpTransport();

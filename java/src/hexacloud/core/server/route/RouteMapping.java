@@ -10,11 +10,4 @@ import java.lang.annotation.Target;
 public @interface RouteMapping {
     String value();
     boolean isPublic() default false;
-
-    /**
-     * Marks the route as eligible for the HTTP fast path. Fast-path handlers are
-     * invoked directly on the transport I/O thread, so they must not block, sleep,
-     * perform slow I/O or acquire contended locks. Keep them small and CPU-bound.
-     */
-    boolean fastPath() default false;
 }

@@ -39,26 +39,42 @@ import java.util.concurrent.atomic.AtomicLong;
 public class TcpProxyTransport implements ServerTransport {
 
     private static final int MAX_POOL_SIZE = 512;
+
     private static final int TUNNEL_BUFFER_SIZE = 8192;
+
     private static final int ACCEPT_RETRY_DELAY_MS = 50;
+
     private static final long NO_NODE_LOG_INTERVAL_MS = 5000L;
 
     private final Object lifecycleLock = new Object();
+
     private volatile TransportState state = TransportState.NEW;
+
     private volatile ServerSocket serverSocket;
+
     private volatile ConnectionRegistry connectionRegistry;
+
     private final AtomicInteger roundRobinIndex = new AtomicInteger(0);
+
     private final Set<Socket> activeSockets = ConcurrentHashMap.newKeySet();
+
     private final AtomicInteger activeConnections = new AtomicInteger(0);
+
     private final AtomicLong lastNoNodeLogMs = new AtomicLong(0L);
+
     private static final AtomicInteger POOL_SIZE = new AtomicInteger(0);
+
     private static final java.util.concurrent.ConcurrentLinkedQueue<byte[]> BUFFER_POOL =
             new java.util.concurrent.ConcurrentLinkedQueue<>();
 
     private volatile int tcpSoTimeout = 30000;
+
     private volatile boolean tcpKeepAlive = true;
+
     private volatile PerformanceProfile performanceProfile = PerformanceProfile.STANDARD;
+
     private volatile Integer configuredMaxConnections;
+
     private volatile int connectMaxAttempts;
 
     @Override
@@ -191,6 +207,7 @@ public class TcpProxyTransport implements ServerTransport {
 
     private static final class NodeTarget {
         final ServerNode node;
+
         final Cluster cluster;
 
         NodeTarget(ServerNode node, Cluster cluster) {

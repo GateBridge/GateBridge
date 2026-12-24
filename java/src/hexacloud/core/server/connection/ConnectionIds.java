@@ -14,7 +14,9 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class ConnectionIds {
 
     private static final AtomicLong COUNTER = new AtomicLong(0);
+
     private static volatile boolean configured = false;
+
     private static volatile boolean useUuid = false;
 
     private ConnectionIds() {

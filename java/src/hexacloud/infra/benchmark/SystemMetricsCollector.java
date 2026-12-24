@@ -11,11 +11,17 @@ public class SystemMetricsCollector {
 
     public static class EnvironmentInfo {
         private final String osName;
+
         private final String osArch;
+
         private final String osVersion;
+
         private final int availableProcessors;
+
         private final String javaVersion;
+
         private final String javaVendor;
+
         private final long maxHeapMb;
 
         public EnvironmentInfo(String osName, String osArch, String osVersion, int availableProcessors,
@@ -30,20 +36,31 @@ public class SystemMetricsCollector {
         }
 
         public String getOsName() { return osName; }
+
         public String getOsArch() { return osArch; }
+
         public String getOsVersion() { return osVersion; }
+
         public int getAvailableProcessors() { return availableProcessors; }
+
         public String getJavaVersion() { return javaVersion; }
+
         public String getJavaVendor() { return javaVendor; }
+
         public long getMaxHeapMb() { return maxHeapMb; }
     }
 
     public static class SystemSnapshot {
         private final long timestampMs;
+
         private final double processCpuLoad;
+
         private final long heapUsedMb;
+
         private final long totalGcCount;
+
         private final long totalGcTimeMs;
+
         private final int activeThreads;
 
         public SystemSnapshot(long timestampMs, double processCpuLoad, long heapUsedMb,
@@ -57,18 +74,27 @@ public class SystemMetricsCollector {
         }
 
         public long getTimestampMs() { return timestampMs; }
+
         public double getProcessCpuLoad() { return processCpuLoad; }
+
         public long getHeapUsedMb() { return heapUsedMb; }
+
         public long getTotalGcCount() { return totalGcCount; }
+
         public long getTotalGcTimeMs() { return totalGcTimeMs; }
+
         public int getActiveThreads() { return activeThreads; }
     }
 
     public static class MetricsDelta {
         private final double cpuPercent;
+
         private final long heapUsedMb;
+
         private final long gcCountDelta;
+
         private final long gcTimeMsDelta;
+
         private final int activeThreads;
 
         public MetricsDelta(double cpuPercent, long heapUsedMb, long gcCountDelta, long gcTimeMsDelta, int activeThreads) {
@@ -80,15 +106,22 @@ public class SystemMetricsCollector {
         }
 
         public double getCpuPercent() { return cpuPercent; }
+
         public long getHeapUsedMb() { return heapUsedMb; }
+
         public long getGcCountDelta() { return gcCountDelta; }
+
         public long getGcTimeMsDelta() { return gcTimeMsDelta; }
+
         public int getActiveThreads() { return activeThreads; }
     }
 
     private final OperatingSystemMXBean osMxBean = ManagementFactory.getOperatingSystemMXBean();
+
     private final MemoryMXBean memoryMxBean = ManagementFactory.getMemoryMXBean();
+
     private final List<GarbageCollectorMXBean> gcMxBeans = ManagementFactory.getGarbageCollectorMXBeans();
+
     private final ThreadMXBean threadMxBean = ManagementFactory.getThreadMXBean();
 
     public EnvironmentInfo getEnvironmentInfo() {

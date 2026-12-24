@@ -4,8 +4,11 @@ import hexacloud.core.utils.common.DebugUtils;
 
 public class RouteRule {
     private final String host;
+
     private final String pathPattern;
+
     private final String clusterName;
+
     private final String targetPath;
 
     public RouteRule(String host, String pathPattern, String clusterName) {

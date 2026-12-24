@@ -13,7 +13,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public class TcpBenchmarkClient {
     private final MetricsCollector metricsCollector;
+
     private final int timeoutMs;
+
     private final boolean persistentMode;
 
     public TcpBenchmarkClient(MetricsCollector metricsCollector) {
@@ -122,7 +124,11 @@ public class TcpBenchmarkClient {
                 socket = null;
                 os = null;
                 is = null;
-                try { Thread.sleep(50); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                try {
+                    Thread.sleep(50);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
             } finally {
                 long latencyMs = System.currentTimeMillis() - startTime;
                 if (success || (running.get() && !Thread.currentThread().isInterrupted())) {

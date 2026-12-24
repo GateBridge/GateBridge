@@ -35,21 +35,35 @@ import hexacloud.core.utils.concurrent.ThreadManager;
 public class TelnetTransport implements ServerTransport {
 
     private static final int DEFAULT_READ_TIMEOUT_MS = 30000;
+
     private static final int DEFAULT_MAX_LINE_LENGTH = 8192;
+
     private static final int ACCEPT_RETRY_DELAY_MS = 50;
+
     private static final long CAP_LOG_INTERVAL_MS = 5000L;
 
     private final Object lifecycleLock = new Object();
+
     private volatile TransportState state = TransportState.NEW;
+
     private volatile ServerSocket serverSocket;
+
     private volatile ConnectionRegistry connectionRegistry;
+
     private volatile ExecutorService threadPool;
+
     private volatile PerformanceProfile performanceProfile = PerformanceProfile.STANDARD;
+
     private volatile Integer configuredMaxConnections;
+
     private volatile int maxLineLength = DEFAULT_MAX_LINE_LENGTH;
+
     private volatile int readTimeoutMs = DEFAULT_READ_TIMEOUT_MS;
+
     private final Set<Socket> activeSockets = ConcurrentHashMap.newKeySet();
+
     private final AtomicInteger activeConnections = new AtomicInteger(0);
+
     private final java.util.concurrent.atomic.AtomicLong lastCapLogMs = new java.util.concurrent.atomic.AtomicLong(0L);
 
     @Override

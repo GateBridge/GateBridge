@@ -8,16 +8,27 @@ import hexacloud.core.ports.NodeBuilderPort;
 public class NodeBuilder implements NodeBuilderPort {
 
     private final hexacloud.core.ports.GatewayBuilderPort parent;
+
     private final Cluster cluster;
+
     private String name;
+
     private final String host;
+
     private final int port;
+
     private boolean pingEnabled = true;
+
     private String pingPath = "/";
+
     private String pingHeaderName = null;
+
     private String pingHeaderValue = null;
+
     private boolean isExternal = false;
+
     private boolean telemetryOnly = false;
+
     private hexacloud.core.model.RoutingProtocol routingProtocol = hexacloud.core.model.RoutingProtocol.HTTP;
 
     public NodeBuilder(hexacloud.core.ports.GatewayBuilderPort parent, Cluster cluster, String host, int port) {

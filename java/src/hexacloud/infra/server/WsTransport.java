@@ -54,33 +54,55 @@ public class WsTransport implements ServerTransport {
     private static final String WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     private static final int OPCODE_CONTINUATION = 0x0;
+
     private static final int OPCODE_TEXT = 0x1;
+
     private static final int OPCODE_BINARY = 0x2;
+
     private static final int OPCODE_CLOSE = 0x8;
+
     private static final int OPCODE_PING = 0x9;
+
     private static final int OPCODE_PONG = 0xA;
 
     private static final int MAX_HANDSHAKE_BYTES = 8192;
+
     private static final int MAX_INBOUND_FRAME_BYTES = 1024 * 1024;
+
     private static final int OUTBOUND_QUEUE_CAPACITY = 256;
+
     private static final byte[] EMPTY_PAYLOAD = new byte[0];
 
     private final Object lifecycleLock = new Object();
+
     private volatile TransportState state = TransportState.NEW;
+
     private volatile ServerSocket serverSocket;
+
     private volatile ExecutorService threadPool;
+
     private volatile int idleTimeoutMs = Integer.getInteger("gatebridge.ws.idleTimeoutMs", 60000);
+
     private volatile int configuredPingIntervalMs = Integer.getInteger("gatebridge.ws.pingIntervalMs", 0);
+
     private volatile int handshakeTimeoutMs = Integer.getInteger("gatebridge.ws.handshakeTimeoutMs", 5000);
 
     private final List<ClientConnection> clients = new CopyOnWriteArrayList<>();
+
     private final EventListener<Event> eventInterceptor = this::broadcastEvent;
+
     private volatile ConnectionRegistry connectionRegistry;
+
     private volatile PerformanceProfile performanceProfile = PerformanceProfile.STANDARD;
+
     private volatile Integer configuredMaxConnections;
+
     private final java.util.concurrent.atomic.AtomicInteger activeConnections = new java.util.concurrent.atomic.AtomicInteger(0);
+
     private final AtomicLong lastCapLogMs = new AtomicLong(0L);
+
     private static final int ACCEPT_RETRY_DELAY_MS = 50;
+
     private static final long CAP_LOG_INTERVAL_MS = 5000L;
 
     @Override
@@ -665,6 +687,7 @@ public class WsTransport implements ServerTransport {
 
     private static final class Frame {
         final int opcode;
+
         final byte[] payload;
 
         Frame(int opcode, byte[] payload) {
@@ -675,14 +698,23 @@ public class WsTransport implements ServerTransport {
 
     private final class ClientConnection {
         private final Socket socket;
+
         private final OutputStream out;
+
         private final ConnectionContext ctx;
+
         private final ArrayBlockingQueue<byte[]> sendQueue = new ArrayBlockingQueue<>(OUTBOUND_QUEUE_CAPACITY);
+
         private final byte[] closeSentinel = new byte[0];
+
         private final Thread writer;
+
         private volatile boolean closed;
+
         private volatile boolean closeAfterDrain;
+
         private volatile long lastInboundNanos = System.nanoTime();
+
         private final AtomicLong droppedFrames = new AtomicLong();
 
         private ClientConnection(Socket socket, OutputStream out, ConnectionContext ctx) {

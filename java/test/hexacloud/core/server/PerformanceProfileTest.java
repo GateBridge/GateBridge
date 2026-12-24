@@ -11,7 +11,6 @@ public class PerformanceProfileTest {
         assertEquals(500, profile.getConnectionPoolSize());
         assertEquals(2500, profile.getActiveRequestsCap());
         assertEquals(64, profile.getMaxBufferPoolSize());
-        assertTrue(profile.isFastPathEnabled());
     }
 
     @Test
@@ -20,7 +19,6 @@ public class PerformanceProfileTest {
         assertEquals(500, profile.getConnectionPoolSize());
         assertEquals(1500, profile.getActiveRequestsCap());
         assertEquals(32, profile.getMaxBufferPoolSize());
-        assertTrue(profile.isFastPathEnabled());
     }
 
     @Test
@@ -29,7 +27,6 @@ public class PerformanceProfileTest {
         assertEquals(1000, profile.getConnectionPoolSize());
         assertEquals(0, profile.getActiveRequestsCap());
         assertEquals(256, profile.getMaxBufferPoolSize());
-        assertTrue(profile.isFastPathEnabled());
     }
 
     @Test
@@ -38,7 +35,6 @@ public class PerformanceProfileTest {
         assertEquals(50, profile.getConnectionPoolSize());
         assertEquals(0, profile.getActiveRequestsCap());
         assertEquals(16, profile.getMaxBufferPoolSize());
-        assertFalse(profile.isFastPathEnabled());
     }
 
     @Test

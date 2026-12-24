@@ -33,9 +33,11 @@ public class Main {
 
     public void start() {
         DebugUtils.setDebugEnabled(true);
-        
+        // Showcase/demo app with the DevOps TUI. Production deployments use
+        // hexacloud.cli.EdgeMain and the -edge.jar artifact.
+        String tuiToken = System.getenv("GATEBRIDGE_TUI_TOKEN");
         GatewayBuilderPort builder = GatewayFactory.createGateway("gateway-1")
-            .createCluster("watashi-cluster")
+            .createCluster("demo-cluster")
             .port(3000)
             .pingInterval(5)
             .enableTelnet(true)
@@ -44,7 +46,7 @@ public class Main {
             .enableTcpProxy(true) // Enables L4 TCP Proxy load-balancer on port 3003
             .registerController(new CustomAppController())
             .registerFilter(new CustomAppLoggingFilter())
-            .requireToken(true, "watashi_secretKey")
+            .requireToken(tuiToken != null && !tuiToken.isBlank(), tuiToken)
             .rateLimit(200, 60)
             .allowedIps("127.0.0.1")
             .timeout(4500);
@@ -55,7 +57,7 @@ public class Main {
         // Register servers with explicit names and protocol metadata
         builder.registerServer(new ServerNode(
                 "node-http-1", "http://localhost", 3006, NodeStatus.OFFLINE, false,
-                PingProtocol.HTTP, "/health", "X-Cluster-Token", "watashi_secretKey"
+                PingProtocol.HTTP, "/health", "X-Cluster-Token", tuiToken
             ))
             .registerServer(new ServerNode(
                 "node-grpc-1", "http://localhost", 3007, NodeStatus.OFFLINE, false,

@@ -15,6 +15,7 @@ import static hexacloud.core.tui.TuiConstants.*;
 public class TuiKeyHandler {
 
     private final TerminalUI tui;
+
     private java.util.function.Consumer<TuiPrompt> promptOpener = prompt -> { };
 
     public TuiKeyHandler(TerminalUI tui) {

@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Issue #40: both HTTP transports fire onConnect, onError and onDisconnect.
+ * Issue #40: the HTTP transport fires onConnect, onError and onDisconnect.
  */
 public class HttpTransportErrorLifecycleIT {
 
@@ -74,33 +74,6 @@ public class HttpTransportErrorLifecycleIT {
                 .GET()
                 .build();
         return client.send(request, HttpResponse.BodyHandlers.ofString());
-    }
-
-    @Test
-    public void testJdkHttpTransportFiresError() throws Exception {
-        originalLifecycleProp = System.getProperty("gatebridge.socket.lifecycle.enabled");
-        originalAdminProp = System.getProperty("gatebridge.admin.legacy.singleport");
-        System.setProperty("gatebridge.admin.legacy.singleport", "true");
-
-        CountDownLatch connect = new CountDownLatch(1);
-        CountDownLatch error = new CountDownLatch(1);
-        CountDownLatch disconnect = new CountDownLatch(1);
-        ConnectionRegistry registry = lifecycleRegistry(connect, error, disconnect);
-
-        HttpTransport transport = new HttpTransport();
-        transport.setConnectionRegistry(registry);
-        int port = freePort();
-        try {
-            transport.listen(port, failingRoutes(), Collections.emptyList(), Collections.emptyList());
-            HttpResponse<String> response = requestBoom(port);
-            assertTrue(response.statusCode() >= 200);
-            assertTrue(connect.await(2, TimeUnit.SECONDS), "onConnect should fire for JDK HTTP");
-            assertTrue(error.await(2, TimeUnit.SECONDS), "onError should fire for JDK HTTP");
-            assertTrue(disconnect.await(2, TimeUnit.SECONDS), "onDisconnect should fire for JDK HTTP");
-        } finally {
-            transport.stop();
-        }
-        assertEquals(0, registry.getActiveConnectionCount());
     }
 
     @Test

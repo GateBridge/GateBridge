@@ -12,7 +12,9 @@ import java.util.ArrayList;
 public class UndertowHttpRequestImpl implements HttpRequest {
 
     private final HttpServerExchange exchange;
+
     private Map<String, Object> attributes;
+
     private URI requestUri;
 
     public UndertowHttpRequestImpl(HttpServerExchange exchange) {

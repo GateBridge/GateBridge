@@ -53,6 +53,7 @@ public class ExternalAuthFilter implements HttpFilter {
     }
 
     private final String authServiceUrl;
+
     private final int timeoutMs;
 
     /**

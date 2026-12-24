@@ -26,16 +26,23 @@ import hexacloud.core.config.ClusterConfig;
 public class ThreadPingScheduler {
 
     private volatile ScheduledExecutorService scheduler;
+
     private int interval = ClusterConfig.DEFAULT_PING_INTERVAL_SECONDS;
+
     private volatile int failureThreshold = ClusterConfig.DEFAULT_FAILURE_THRESHOLD;
+
     private volatile int recoveryThreshold = ClusterConfig.DEFAULT_RECOVERY_THRESHOLD;
 
     private final ConcurrentHashMap<String, AtomicInteger> failureCounters = new ConcurrentHashMap<>();
+
     private final ConcurrentHashMap<String, AtomicInteger> recoveryCounters = new ConcurrentHashMap<>();
 
     private final String clusterName;
+
     private final PingClientPort pingClient;
+
     private final ClusterEventBusManager eventManager;
+
     private boolean pingClientAcquired;
 
     public ThreadPingScheduler(String clusterName, ClusterEventBusManager eventManager) {

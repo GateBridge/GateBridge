@@ -16,6 +16,7 @@ import hexacloud.core.utils.common.DebugUtils;
 final class SocketConfigurer {
 
     static final int DEFAULT_BACKLOG = 1024;
+
     static final int DEFAULT_SOCKET_BUFFER_SIZE = 65536;
 
     private SocketConfigurer() {

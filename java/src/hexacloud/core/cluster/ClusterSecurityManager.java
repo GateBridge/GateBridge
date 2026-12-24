@@ -7,12 +7,19 @@ import hexacloud.core.utils.network.RateLimiter;
 public class ClusterSecurityManager {
 
     private final String clusterName;
+
     private String secret;
+
     private boolean requireToken;
+
     private int timeoutMs;
+
     private String allowedIps;
+
     private int rateLimitRequests;
+
     private int rateLimitDurationSeconds;
+
     private final RateLimiter rateLimiter;
 
     public ClusterSecurityManager(String clusterName) {

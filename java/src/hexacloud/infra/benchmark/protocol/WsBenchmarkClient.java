@@ -15,7 +15,9 @@ import java.util.concurrent.atomic.AtomicLong;
 
 public class WsBenchmarkClient {
     private final HttpClient httpClient;
+
     private final MetricsCollector metricsCollector;
+
     private final Duration timeout;
 
     public WsBenchmarkClient(MetricsCollector metricsCollector) {

@@ -42,7 +42,6 @@ import java.util.concurrent.Executors;
  *   GB_PROFILE      performance profile (STANDARD, BALANCED_1GB,
  *                   RESILIENT, MAX_PERFORMANCE)                  (default STANDARD)
  *   GB_CAP          active requests cap override, 0 = unlimited  (default: profile value)
- *   GB_FASTPATH     true/false, forwards gatebridge.fastpath.enabled (unset = profile value)
  *   GB_TIMEOUT_MS   upstream timeout                             (default 5000)
  *
  * Upstream:
@@ -79,7 +78,9 @@ public class BenchMain {
         // Never touch disk during a run: state persistence would add I/O noise.
         ClusterStatePersistence.setPersistenceAdapter(new ClusterPersistencePort() {
             @Override public void saveState() {}
+
             @Override public void loadState() {}
+
             @Override public boolean isStateLoaded() { return false; }
         });
 
@@ -96,15 +97,10 @@ public class BenchMain {
         if (!capOverride.isEmpty()) {
             System.setProperty("gatebridge.active.requests.cap", capOverride);
         }
-        String fastPath = System.getenv("GB_FASTPATH");
-        if (fastPath != null && !fastPath.isBlank()) {
-            System.setProperty("gatebridge.fastpath.enabled", fastPath.trim());
-        }
 
         GatewayBuilderPort builder = GatewayFactory.createGateway("bench-gw", cluster)
                 .port(basePort)
                 .enableHttp(true)
-                .httpEngine(hexacloud.core.server.HttpEngine.UNDERTOW)
                 .performanceProfile(profile)
                 .requireToken(false, null)
                 .rateLimit(0, 0)

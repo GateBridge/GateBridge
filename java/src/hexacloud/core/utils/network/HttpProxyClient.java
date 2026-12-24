@@ -12,4 +12,11 @@ public interface HttpProxyClient {
      */
     default void close() {
     }
+
+    /**
+     * Adjusts the maximum number of idle upstream connections kept by the client.
+     * Implementations without an internal pool may ignore this call.
+     */
+    default void setMaxConnections(int maxConnections) {
+    }
 }

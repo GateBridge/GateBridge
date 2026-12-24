@@ -1,0 +1,983 @@
+package hexacloud.core.utils.network;
+
+import hexacloud.core.utils.common.DebugUtils;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
+
+/**
+ * Pooled HTTP/1.1 upstream proxy client built directly on sockets.
+ *
+ * <p>Each request reuses a persistent upstream connection whenever the response is
+ * cleanly framed (Content-Length, chunked, or no body), avoiding the per-request
+ * request/response objects, virtual-thread handoff and scheduled watchdog tasks of
+ * {@code java.net.http.HttpClient}. Socket read timeouts apply both to response
+ * headers and to a stalled response body.</p>
+ *
+ * <p>Buffers are owned by pooled connections and reused across requests, so a normal
+ * proxied request performs no fixed-size buffer allocation. Idle connections are
+ * bounded by the performance profile's connection pool size and expire after 30 s.</p>
+ */
+public class PooledHttpProxyClient implements HttpProxyClient {
+
+    private static final int READ_BUFFER_SIZE = 8192;
+
+    private static final int WRITE_BUFFER_SIZE = 8192;
+
+    private static final long IDLE_TIMEOUT_NANOS = 30_000_000_000L;
+
+    private static final int DEFAULT_TIMEOUT_MS = 10_000;
+
+    private static final int MAX_HEADER_LINE = 16 * 1024;
+
+    private static final int MAX_HEADER_COUNT = 256;
+
+    private static final Set<String> HOP_BY_HOP_HEADERS = new HashSet<>(Arrays.asList(
+            "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+            "te", "trailer", "transfer-encoding", "upgrade", "proxy-connection"));
+
+    private final ConcurrentHashMap<String, EndpointPool> pools = new ConcurrentHashMap<>();
+
+    private final AtomicInteger idleCount = new AtomicInteger();
+
+    private volatile int maxIdleConnections = readDefaultPoolSize();
+
+    private volatile boolean closed = false;
+
+    public PooledHttpProxyClient() {
+    }
+
+    private static int readDefaultPoolSize() {
+        String value = System.getProperty(HttpClientPoolConfig.POOL_SIZE_PROPERTY);
+        if (value != null) {
+            try {
+                int parsed = Integer.parseInt(value.trim());
+                if (parsed > 0) {
+                    return parsed;
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return 500;
+    }
+
+    @Override
+    public void setMaxConnections(int maxConnections) {
+        if (maxConnections > 0) {
+            this.maxIdleConnections = maxConnections;
+        }
+    }
+
+    public int getMaxConnections() {
+        return maxIdleConnections;
+    }
+
+    @Override
+    public void close() {
+        closed = true;
+        for (EndpointPool pool : pools.values()) {
+            PooledConnection connection;
+            while ((connection = pool.idle.pollFirst()) != null) {
+                idleCount.decrementAndGet();
+                connection.closeQuietly();
+            }
+        }
+        pools.clear();
+    }
+
+    @Override
+    public ProxyResponse execute(String targetUrl, String method, Map<String, List<String>> headers,
+                                 InputStream body, int timeoutMs) throws Exception {
+        if (closed) {
+            throw new IOException("PooledHttpProxyClient is closed");
+        }
+        ParsedUrl url = ParsedUrl.parse(targetUrl);
+        EndpointPool pool = pools.computeIfAbsent(url.poolKey, ignored -> new EndpointPool());
+        int effectiveTimeout = timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS;
+        int connectTimeout = Math.min(effectiveTimeout, 5000);
+
+        List<String> connectionValues = null;
+        long contentLength = -1L;
+        boolean hasTransferEncoding = false;
+        String contentLengthValue = null;
+        if (headers != null) {
+            for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+                String key = entry.getKey();
+                if (key == null) {
+                    continue;
+                }
+                if (entry.getValue() == null || entry.getValue().isEmpty()) {
+                    continue;
+                }
+                if ("Content-Length".equalsIgnoreCase(key)) {
+                    contentLengthValue = entry.getValue().get(0);
+                } else if ("Transfer-Encoding".equalsIgnoreCase(key)) {
+                    hasTransferEncoding = true;
+                } else if ("Connection".equalsIgnoreCase(key)) {
+                    if (connectionValues == null) {
+                        connectionValues = entry.getValue();
+                    } else {
+                        connectionValues = new ArrayList<>(connectionValues);
+                        connectionValues.addAll(entry.getValue());
+                    }
+                }
+            }
+        }
+        if (contentLengthValue != null) {
+            try {
+                long parsed = Long.parseLong(contentLengthValue.trim());
+                if (parsed >= 0) {
+                    contentLength = parsed;
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+
+        boolean bodyMethod = "POST".equalsIgnoreCase(method) || "PUT".equalsIgnoreCase(method)
+                || "PATCH".equalsIgnoreCase(method);
+        boolean hasBody = contentLength > 0 || hasTransferEncoding || bodyMethod;
+        boolean sendChunked = hasBody && body != null && contentLength <= 0;
+        boolean sendFixedLength = hasBody && body != null && contentLength > 0;
+        if (body == null || (bodyMethod && contentLength == 0)) {
+            sendChunked = false;
+            sendFixedLength = false;
+        }
+
+        boolean retryable = body == null && (contentLength <= 0 || "GET".equalsIgnoreCase(method)
+                || "HEAD".equalsIgnoreCase(method) || "OPTIONS".equalsIgnoreCase(method)
+                || "DELETE".equalsIgnoreCase(method));
+        boolean reused = false;
+        ProxyResponse response;
+        while (true) {
+            PooledConnection connection = acquire(pool, url, connectTimeout);
+            reused = connection.reused;
+            try {
+                connection.socket.setSoTimeout(effectiveTimeout);
+                writeRequest(connection, url, method, headers, connectionValues,
+                        sendFixedLength, sendChunked, contentLength, body);
+                response = readResponse(connection, pool, method, effectiveTimeout);
+                break;
+            } catch (Exception e) {
+                connection.closeQuietly();
+                if (reused && retryable && !(e instanceof SocketTimeoutException)) {
+                    // A stale keep-alive socket can fail before any response bytes arrive; open a fresh one.
+                    continue;
+                }
+                throw e;
+            }
+        }
+        return response;
+    }
+
+    private PooledConnection acquire(EndpointPool pool, ParsedUrl url, int connectTimeout) throws IOException {
+        long now = System.nanoTime();
+        PooledConnection connection;
+        while ((connection = pool.idle.pollFirst()) != null) {
+            idleCount.decrementAndGet();
+            if (connection.isExpired(now)) {
+                connection.closeQuietly();
+                continue;
+            }
+            connection.reused = true;
+            return connection;
+        }
+        connection = connect(url, connectTimeout);
+        connection.reused = false;
+        return connection;
+    }
+
+    private PooledConnection connect(ParsedUrl url, int connectTimeout) throws IOException {
+        Socket socket = new Socket();
+        try {
+            socket.setTcpNoDelay(true);
+            socket.setKeepAlive(true);
+            socket.connect(new InetSocketAddress(url.host, url.port), connectTimeout);
+            if (url.tls) {
+                SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
+                SSLSocket ssl = (SSLSocket) factory.createSocket(socket, url.host, url.port, true);
+                SSLParameters params = ssl.getSSLParameters();
+                params.setEndpointIdentificationAlgorithm("HTTPS");
+                ssl.setSSLParameters(params);
+                ssl.startHandshake();
+                socket = ssl;
+            }
+            return new PooledConnection(socket);
+        } catch (IOException | RuntimeException e) {
+            try {
+                socket.close();
+            } catch (IOException ignored) {
+            }
+            throw e;
+        }
+    }
+
+    private void release(EndpointPool pool, PooledConnection connection) {
+        if (closed || connection.closed) {
+            connection.closeQuietly();
+            return;
+        }
+        int count = idleCount.incrementAndGet();
+        if (count > maxIdleConnections) {
+            idleCount.decrementAndGet();
+            connection.closeQuietly();
+            return;
+        }
+        connection.lastUsedNanos = System.nanoTime();
+        connection.reused = false;
+        pool.idle.offerFirst(connection);
+    }
+
+    private void writeRequest(PooledConnection connection, ParsedUrl url, String method,
+                              Map<String, List<String>> headers, List<String> connectionValues,
+                              boolean sendFixedLength, boolean sendChunked,
+                              long contentLength, InputStream body) throws IOException {
+        StringBuilderHead head = new StringBuilderHead(connection);
+        head.append(method).append(' ').append(url.requestTarget).append(" HTTP/1.1\r\n");
+        head.append("Host: ").append(url.hostHeader).append("\r\n");
+
+        if (headers != null) {
+            for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+                String key = entry.getKey();
+                List<String> values = entry.getValue();
+                if (key == null || values == null || values.isEmpty()) {
+                    continue;
+                }
+                String lower = key.toLowerCase(Locale.ROOT);
+                if ("host".equals(lower) || "content-length".equals(lower) || "expect".equals(lower)
+                        || HOP_BY_HOP_HEADERS.contains(lower)
+                        || isConnectionToken(lower, connectionValues)) {
+                    continue;
+                }
+                String joined = joinValues(values);
+                if (joined != null && !joined.isEmpty()) {
+                    head.append(key).append(": ").append(joined).append("\r\n");
+                }
+            }
+        }
+
+        if (sendFixedLength) {
+            head.append("Content-Length: ").append(Long.toString(contentLength)).append("\r\n");
+        } else if (sendChunked) {
+            head.append("Transfer-Encoding: chunked\r\n");
+        } else if (contentLength == 0 && isBodyMethod(method)) {
+            head.append("Content-Length: 0\r\n");
+        }
+        head.append("\r\n");
+        head.flush();
+
+        if (sendFixedLength) {
+            copyFixedLength(body, connection, contentLength);
+        } else if (sendChunked) {
+            copyChunked(body, connection);
+        }
+    }
+
+    private static boolean isBodyMethod(String method) {
+        return "POST".equalsIgnoreCase(method) || "PUT".equalsIgnoreCase(method)
+                || "PATCH".equalsIgnoreCase(method);
+    }
+
+    private static String joinValues(List<String> values) {
+        if (values.size() == 1) {
+            return values.get(0);
+        }
+        StringBuilder joined = new StringBuilder();
+        for (String value : values) {
+            if (value == null) {
+                continue;
+            }
+            if (joined.length() > 0) {
+                joined.append(", ");
+            }
+            joined.append(value);
+        }
+        return joined.toString();
+    }
+
+    private static boolean isConnectionToken(String headerName, List<String> connectionValues) {
+        if (connectionValues == null || connectionValues.isEmpty()) {
+            return false;
+        }
+        for (String value : connectionValues) {
+            if (value == null) {
+                continue;
+            }
+            int len = value.length();
+            int start = 0;
+            for (int i = 0; i <= len; i++) {
+                if (i == len || value.charAt(i) == ',') {
+                    int s = start;
+                    int e = i;
+                    while (s < e && value.charAt(s) <= ' ') s++;
+                    while (e > s && value.charAt(e - 1) <= ' ') e--;
+                    if (e - s == headerName.length()) {
+                        boolean same = true;
+                        for (int k = 0; k < e - s; k++) {
+                            char c = value.charAt(s + k);
+                            if (c >= 'A' && c <= 'Z') {
+                                c = (char) (c + 32);
+                            }
+                            if (c != headerName.charAt(k)) {
+                                same = false;
+                                break;
+                            }
+                        }
+                        if (same) {
+                            return true;
+                        }
+                    }
+                    start = i + 1;
+                }
+            }
+        }
+        return false;
+    }
+
+    private void copyFixedLength(InputStream body, PooledConnection connection, long remaining) throws IOException {
+        byte[] buffer = connection.ioBuffer;
+        BufferedOutputStream out = connection.out;
+        long left = remaining;
+        while (left > 0) {
+            int max = (int) Math.min(buffer.length, left);
+            int read = body.read(buffer, 0, max);
+            if (read < 0) {
+                throw new IOException("Request body ended before Content-Length (" + (remaining - left) + "/" + remaining + ")");
+            }
+            if (read == 0) {
+                continue;
+            }
+            out.write(buffer, 0, read);
+            left -= read;
+        }
+        out.flush();
+    }
+
+    private void copyChunked(InputStream body, PooledConnection connection) throws IOException {
+        byte[] buffer = connection.ioBuffer;
+        BufferedOutputStream out = connection.out;
+        int read;
+        while ((read = body.read(buffer, 0, buffer.length)) != -1) {
+            if (read == 0) {
+                continue;
+            }
+            writeHexSize(out, read);
+            out.write(buffer, 0, read);
+            out.write('\r');
+            out.write('\n');
+        }
+        out.write('0');
+        out.write('\r');
+        out.write('\n');
+        out.write('\r');
+        out.write('\n');
+        out.flush();
+    }
+
+    private static void writeHexSize(OutputStream out, int size) throws IOException {
+        byte[] digits = new byte[8];
+        int pos = digits.length;
+        int value = size;
+        do {
+            int digit = value & 0xF;
+            digits[--pos] = (byte) (digit < 10 ? '0' + digit : 'a' + digit - 10);
+            value >>>= 4;
+        } while (value != 0);
+        out.write(digits, pos, digits.length - pos);
+        out.write('\r');
+        out.write('\n');
+    }
+
+    private ProxyResponse readResponse(PooledConnection connection, EndpointPool pool,
+                                       String method, int timeoutMs) throws IOException {
+        BufferedInputStream in = connection.in;
+        while (true) {
+            String statusLine = connection.readLine(in);
+            if (statusLine == null) {
+                throw new IOException("Upstream closed connection before sending a response");
+            }
+            while (statusLine.isEmpty()) {
+                statusLine = connection.readLine(in);
+                if (statusLine == null) {
+                    throw new IOException("Upstream closed connection before sending a response");
+                }
+            }
+            int firstSpace = statusLine.indexOf(' ');
+            if (firstSpace < 0) {
+                throw new IOException("Malformed upstream status line: " + statusLine);
+            }
+            String version = statusLine.substring(0, firstSpace);
+            int secondSpace = statusLine.indexOf(' ', firstSpace + 1);
+            String codePart = secondSpace < 0 ? statusLine.substring(firstSpace + 1)
+                    : statusLine.substring(firstSpace + 1, secondSpace);
+            int status;
+            try {
+                status = Integer.parseInt(codePart.trim());
+            } catch (NumberFormatException e) {
+                throw new IOException("Malformed upstream status code: " + statusLine);
+            }
+
+            Map<String, List<String>> responseHeaders = new LinkedHashMap<>();
+            int headerCount = 0;
+            String line;
+            while ((line = connection.readLine(in)) != null && !line.isEmpty()) {
+                if (++headerCount > MAX_HEADER_COUNT) {
+                    throw new IOException("Upstream response has too many headers");
+                }
+                int colon = line.indexOf(':');
+                if (colon <= 0) {
+                    continue;
+                }
+                String name = line.substring(0, colon).trim();
+                String value = line.substring(colon + 1).trim();
+                List<String> values = responseHeaders.get(name);
+                if (values == null) {
+                    values = new ArrayList<>(1);
+                    responseHeaders.put(name, values);
+                }
+                values.add(value);
+            }
+            if (line == null) {
+                throw new IOException("Upstream closed connection while reading response headers");
+            }
+
+            if (status >= 100 && status < 200 && status != 101) {
+                // Skip informational responses (100 Continue, 103 Early Hints, ...) and read the final response.
+                continue;
+            }
+
+            boolean http11 = version.equals("HTTP/1.1");
+            boolean connectionClose = false;
+            boolean connectionKeepAlive = false;
+            long responseContentLength = -1;
+            boolean chunked = false;
+            for (Map.Entry<String, List<String>> entry : responseHeaders.entrySet()) {
+                String name = entry.getKey();
+                if ("Connection".equalsIgnoreCase(name)) {
+                    for (String value : entry.getValue()) {
+                        String lower = value.toLowerCase(Locale.ROOT);
+                        if (lower.contains("close")) {
+                            connectionClose = true;
+                        }
+                        if (lower.contains("keep-alive")) {
+                            connectionKeepAlive = true;
+                        }
+                    }
+                } else if ("Content-Length".equalsIgnoreCase(name) && !entry.getValue().isEmpty()) {
+                    try {
+                        long parsed = Long.parseLong(entry.getValue().get(0).trim());
+                        if (parsed >= 0) {
+                            responseContentLength = parsed;
+                        }
+                    } catch (NumberFormatException ignored) {
+                    }
+                } else if ("Transfer-Encoding".equalsIgnoreCase(name)) {
+                    for (String value : entry.getValue()) {
+                        if (value.toLowerCase(Locale.ROOT).contains("chunked")) {
+                            chunked = true;
+                        }
+                    }
+                }
+            }
+
+            boolean noBody = "HEAD".equalsIgnoreCase(method)
+                    || (status >= 100 && status < 200)
+                    || status == 204
+                    || status == 304;
+            boolean reusable = !connectionClose && (http11 || connectionKeepAlive);
+
+            if (noBody) {
+                if (reusable) {
+                    release(pool, connection);
+                } else {
+                    connection.closeQuietly();
+                }
+                return new ProxyResponse(status, responseHeaders, InputStream.nullInputStream());
+            }
+            if (chunked) {
+                PooledBodyStream bodyStream = new PooledBodyStream(this, pool, connection, reusable,
+                        PooledBodyStream.Mode.CHUNKED, 0);
+                return new ProxyResponse(status, responseHeaders, bodyStream);
+            }
+            if (responseContentLength >= 0) {
+                if (responseContentLength == 0) {
+                    if (reusable) {
+                        release(pool, connection);
+                    } else {
+                        connection.closeQuietly();
+                    }
+                    return new ProxyResponse(status, responseHeaders, InputStream.nullInputStream());
+                }
+                PooledBodyStream bodyStream = new PooledBodyStream(this, pool, connection,
+                        reusable && (http11 || connectionKeepAlive),
+                        PooledBodyStream.Mode.CONTENT_LENGTH, responseContentLength);
+                return new ProxyResponse(status, responseHeaders, bodyStream);
+            }
+            // No framing headers: the body is delimited by connection close (HTTP/1.0 style).
+            PooledBodyStream bodyStream = new PooledBodyStream(this, pool, connection, false,
+                    PooledBodyStream.Mode.UNTIL_CLOSE, -1);
+            return new ProxyResponse(status, responseHeaders, bodyStream);
+        }
+    }
+
+    private static final class EndpointPool {
+        final ConcurrentLinkedDeque<PooledConnection> idle = new ConcurrentLinkedDeque<>();
+    }
+
+    private static final class StringBuilderHead {
+        private final PooledConnection connection;
+
+        StringBuilderHead(PooledConnection connection) {
+            this.connection = connection;
+        }
+
+        StringBuilderHead append(char c) throws IOException {
+            PooledConnection conn = connection;
+            if (conn.writePos == conn.writeBuf.length) {
+                flush();
+            }
+            conn.writeBuf[conn.writePos++] = (byte) c;
+            return this;
+        }
+
+        StringBuilderHead append(String value) throws IOException {
+            PooledConnection conn = connection;
+            int len = value.length();
+            for (int i = 0; i < len; i++) {
+                if (conn.writePos == conn.writeBuf.length) {
+                    flush();
+                }
+                conn.writeBuf[conn.writePos++] = (byte) value.charAt(i);
+            }
+            return this;
+        }
+
+        void flush() throws IOException {
+            PooledConnection conn = connection;
+            if (conn.writePos > 0) {
+                conn.out.write(conn.writeBuf, 0, conn.writePos);
+                conn.writePos = 0;
+            }
+            conn.out.flush();
+        }
+    }
+
+    /**
+     * Response body stream tied to a pooled connection. Reading to EOF (or fully
+     * draining a closed stream) returns the connection to its pool.
+     */
+    public static final class PooledBodyStream extends InputStream {
+
+        enum Mode { CONTENT_LENGTH, CHUNKED, UNTIL_CLOSE }
+
+        private final PooledHttpProxyClient client;
+
+        private final EndpointPool pool;
+
+        private final PooledConnection connection;
+
+        private final boolean reusable;
+
+        private final Mode mode;
+
+        private long remaining;
+
+        private boolean chunkedDone;
+
+        private boolean finished;
+
+        private boolean closed;
+
+        PooledBodyStream(PooledHttpProxyClient client, EndpointPool pool, PooledConnection connection,
+                         boolean reusable, Mode mode, long remaining) {
+            this.client = client;
+            this.pool = pool;
+            this.connection = connection;
+            this.reusable = reusable;
+            this.mode = mode;
+            this.remaining = remaining;
+        }
+
+        /**
+         * Copies the response body using the connection's reusable buffer. Used by the
+         * reverse proxy hot path to avoid allocating a per-request 8 KiB array.
+         */
+        public long transferTo(OutputStream out, boolean flushEachChunk) throws IOException {
+            byte[] buffer = connection.ioBuffer;
+            long total = 0;
+            int read;
+            while ((read = read(buffer, 0, buffer.length)) != -1) {
+                if (read == 0) {
+                    continue;
+                }
+                out.write(buffer, 0, read);
+                if (flushEachChunk) {
+                    out.flush();
+                }
+                total += read;
+            }
+            return total;
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] one = connection.readSingleByte;
+            int read = read(one, 0, 1);
+            return read < 0 ? -1 : (one[0] & 0xFF);
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (len == 0) {
+                return 0;
+            }
+            if (finished || closed) {
+                return -1;
+            }
+            if (mode == Mode.CONTENT_LENGTH) {
+                return readFixed(b, off, len);
+            }
+            if (mode == Mode.CHUNKED) {
+                return readChunked(b, off, len);
+            }
+            int read = connection.in.read(b, off, len);
+            if (read < 0) {
+                finish(false);
+                return -1;
+            }
+            return read;
+        }
+
+        private int readFixed(byte[] b, int off, int len) throws IOException {
+            if (remaining <= 0) {
+                finish(reusable);
+                return -1;
+            }
+            int max = (int) Math.min(len, remaining);
+            int read;
+            try {
+                read = connection.in.read(b, off, max);
+            } catch (IOException e) {
+                finish(false);
+                throw e;
+            }
+            if (read < 0) {
+                finish(false);
+                return -1;
+            }
+            remaining -= read;
+            if (remaining == 0) {
+                finish(reusable);
+            }
+            return read;
+        }
+
+        private int readChunked(byte[] b, int off, int len) throws IOException {
+            if (chunkedDone) {
+                return -1;
+            }
+            if (remaining == 0) {
+                String sizeLine;
+                try {
+                    sizeLine = connection.readLine(connection.in);
+                } catch (IOException e) {
+                    finish(false);
+                    throw e;
+                }
+                if (sizeLine == null) {
+                    chunkedDone = true;
+                    finish(false);
+                    return -1;
+                }
+                int semi = sizeLine.indexOf(';');
+                String hex = (semi >= 0 ? sizeLine.substring(0, semi) : sizeLine).trim();
+                long chunkSize;
+                try {
+                    chunkSize = Long.parseLong(hex, 16);
+                } catch (NumberFormatException e) {
+                    finish(false);
+                    throw new IOException("Malformed chunk size from upstream: " + sizeLine);
+                }
+                if (chunkSize == 0) {
+                    String trailer;
+                    try {
+                        // Consume optional trailers and the terminating empty line.
+                        do {
+                            trailer = connection.readLine(connection.in);
+                        } while (trailer != null && !trailer.isEmpty());
+                    } catch (IOException e) {
+                        finish(false);
+                        throw e;
+                    }
+                    chunkedDone = true;
+                    finish(reusable && trailer != null);
+                    return -1;
+                }
+                remaining = chunkSize;
+            }
+            int max = (int) Math.min(len, remaining);
+            int read;
+            try {
+                read = connection.in.read(b, off, max);
+            } catch (IOException e) {
+                finish(false);
+                throw e;
+            }
+            if (read < 0) {
+                finish(false);
+                return -1;
+            }
+            remaining -= read;
+            if (remaining == 0) {
+                try {
+                    int cr = connection.in.read();
+                    int lf = connection.in.read();
+                    if (cr != '\r' || lf != '\n') {
+                        finish(false);
+                        throw new IOException("Malformed chunk terminator from upstream");
+                    }
+                } catch (IOException e) {
+                    finish(false);
+                    throw e;
+                }
+            }
+            return read;
+        }
+
+        private void finish(boolean reuseConnection) {
+            if (finished) {
+                return;
+            }
+            finished = true;
+            if (reuseConnection && reusable) {
+                client.release(pool, connection);
+            } else {
+                connection.closeQuietly();
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            if (!finished) {
+                finish(false);
+            }
+        }
+    }
+
+    private static final class PooledConnection {
+        Socket socket;
+
+        final BufferedInputStream in;
+
+        final BufferedOutputStream out;
+
+        final byte[] writeBuf = new byte[WRITE_BUFFER_SIZE];
+
+        final byte[] ioBuffer = new byte[READ_BUFFER_SIZE];
+
+        byte[] lineBuffer = new byte[1024];
+
+        final byte[] readSingleByte = new byte[1];
+
+        int writePos;
+
+        long lastUsedNanos;
+
+        boolean reused;
+
+        volatile boolean closed;
+
+        PooledConnection(Socket socket) throws IOException {
+            this.socket = socket;
+            this.in = new BufferedInputStream(socket.getInputStream(), READ_BUFFER_SIZE);
+            this.out = new BufferedOutputStream(socket.getOutputStream(), WRITE_BUFFER_SIZE);
+            this.lastUsedNanos = System.nanoTime();
+        }
+
+        boolean isExpired(long now) {
+            return now - lastUsedNanos > IDLE_TIMEOUT_NANOS;
+        }
+
+        String readLine(BufferedInputStream input) throws IOException {
+            int len = 0;
+            while (true) {
+                int b = input.read();
+                if (b < 0) {
+                    if (len == 0) {
+                        return null;
+                    }
+                    break;
+                }
+                if (b == '\n') {
+                    break;
+                }
+                if (b == '\r') {
+                    continue;
+                }
+                if (len >= MAX_HEADER_LINE) {
+                    throw new IOException("Upstream header line exceeds " + MAX_HEADER_LINE + " bytes");
+                }
+                if (len == lineBuffer.length) {
+                    int newLen = Math.min(MAX_HEADER_LINE, lineBuffer.length * 2);
+                    lineBuffer = Arrays.copyOf(lineBuffer, newLen);
+                }
+                lineBuffer[len++] = (byte) b;
+            }
+            return new String(lineBuffer, 0, len, StandardCharsets.ISO_8859_1);
+        }
+
+        void closeQuietly() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            try {
+                socket.close();
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    private static final class ParsedUrl {
+        final String poolKey;
+
+        final boolean tls;
+
+        final String host;
+
+        final int port;
+
+        final String hostHeader;
+
+        final String requestTarget;
+
+        private ParsedUrl(String poolKey, boolean tls, String host, int port,
+                          String hostHeader, String requestTarget) {
+            this.poolKey = poolKey;
+            this.tls = tls;
+            this.host = host;
+            this.port = port;
+            this.hostHeader = hostHeader;
+            this.requestTarget = requestTarget;
+        }
+
+        static ParsedUrl parse(String targetUrl) throws IOException {
+            if (targetUrl == null) {
+                throw new IOException("Missing upstream target URL");
+            }
+            int schemeEnd;
+            boolean tls;
+            if (targetUrl.regionMatches(true, 0, "http://", 0, 7)) {
+                tls = false;
+                schemeEnd = 7;
+            } else if (targetUrl.regionMatches(true, 0, "https://", 0, 8)) {
+                tls = true;
+                schemeEnd = 8;
+            } else {
+                throw new IOException("Unsupported upstream URL scheme: " + targetUrl);
+            }
+            int authorityStart = schemeEnd;
+            int authorityEnd = targetUrl.length();
+            int pathStart = -1;
+            for (int i = authorityStart; i < targetUrl.length(); i++) {
+                char c = targetUrl.charAt(i);
+                if (c == '/' || c == '?' || c == '#') {
+                    authorityEnd = i;
+                    pathStart = i;
+                    break;
+                }
+            }
+            String authority = targetUrl.substring(authorityStart, authorityEnd);
+            if (authority.isEmpty()) {
+                throw new IOException("Missing upstream host in URL: " + targetUrl);
+            }
+
+            String host;
+            int port;
+            if (authority.charAt(0) == '[') {
+                int close = authority.indexOf(']');
+                if (close < 0) {
+                    throw new IOException("Malformed IPv6 host in URL: " + targetUrl);
+                }
+                host = authority.substring(0, close + 1);
+                if (close + 1 < authority.length() && authority.charAt(close + 1) == ':') {
+                    port = parsePort(authority.substring(close + 2), targetUrl);
+                } else {
+                    port = tls ? 443 : 80;
+                }
+            } else {
+                int colon = authority.lastIndexOf(':');
+                if (colon > 0 && authority.indexOf(':') == colon) {
+                    host = authority.substring(0, colon);
+                    port = parsePort(authority.substring(colon + 1), targetUrl);
+                } else {
+                    host = authority;
+                    port = tls ? 443 : 80;
+                }
+            }
+            if (host.isEmpty()) {
+                throw new IOException("Missing upstream host in URL: " + targetUrl);
+            }
+            String hostWithoutBrackets = host.charAt(0) == '[' ? host.substring(1, host.length() - 1) : host;
+            int defaultPort = tls ? 443 : 80;
+            String hostHeader = port == defaultPort ? host : host + ":" + port;
+
+            String requestTarget;
+            if (pathStart < 0) {
+                requestTarget = "/";
+            } else {
+                String tail = targetUrl.substring(pathStart);
+                int hash = tail.indexOf('#');
+                if (hash >= 0) {
+                    tail = tail.substring(0, hash);
+                }
+                if (tail.isEmpty() || tail.charAt(0) == '?') {
+                    requestTarget = "/" + tail;
+                } else {
+                    requestTarget = tail;
+                }
+            }
+            String poolKey = (tls ? "https://" : "http://") + host + ":" + port;
+            return new ParsedUrl(poolKey, tls, hostWithoutBrackets, port, hostHeader, requestTarget);
+        }
+
+        private static int parsePort(String raw, String targetUrl) throws IOException {
+            try {
+                int port = Integer.parseInt(raw);
+                if (port <= 0 || port > 65535) {
+                    throw new IOException("Invalid upstream port in URL: " + targetUrl);
+                }
+                return port;
+            } catch (NumberFormatException e) {
+                throw new IOException("Invalid upstream port in URL: " + targetUrl, e);
+            }
+        }
+    }
+}

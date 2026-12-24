@@ -80,8 +80,12 @@ public interface RunningGatewayPort {
     ClusterEventBusManager eventManager();
 
     boolean isTelnetEnabled();
+
     boolean isHttpEnabled();
+
     boolean isWsEnabled();
+
     boolean isTcpProxyEnabled();
+
     boolean isRunning();
 }

@@ -5,7 +5,6 @@ import com.sun.net.httpserver.HttpServer;
 import hexacloud.core.cluster.Cluster;
 import hexacloud.core.model.NodeStatus;
 import hexacloud.core.model.ServerNode;
-import hexacloud.core.server.HttpEngine;
 import hexacloud.core.server.ServerTransport;
 import hexacloud.core.server.route.RouteRegistry;
 import hexacloud.core.utils.common.JdkCompat;
@@ -52,7 +51,7 @@ public class L7ProxyFixesIT {
         final String clusterName;
         final int backendPort;
 
-        Fixture(HttpEngine engine, int timeoutMs, HandlerRegistrar registrar) throws Exception {
+        Fixture(int timeoutMs, HandlerRegistrar registrar) throws Exception {
             backend = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             backendPort = backend.getAddress().getPort();
             backendExecutor = Executors.newCachedThreadPool();
@@ -68,7 +67,7 @@ public class L7ProxyFixesIT {
             cluster.registerServer(new ServerNode("node-1", "http://127.0.0.1", backendPort, NodeStatus.ONLINE, false));
 
             backend.start();
-            transport = engine == HttpEngine.UNDERTOW ? new UndertowHttpTransport() : new HttpTransport();
+            transport = new UndertowHttpTransport();
             transport.listen(gatewayPort, new RouteRegistry(), JdkCompat.immutableList(cluster), new ArrayList<>());
             long deadline = System.currentTimeMillis() + 3000;
             while (!transport.isRunning() && System.currentTimeMillis() < deadline) {
@@ -220,12 +219,12 @@ public class L7ProxyFixesIT {
                 + "Connection: close\r\n\r\n";
     }
 
-    private void runCoreProxyFixes(HttpEngine engine) throws Exception {
+    private void runCoreProxyFixes() throws Exception {
         CountDownLatch streamFirstChunkReceived = new CountDownLatch(1);
         AtomicReference<String> uploadSeen = new AtomicReference<>();
         AtomicReference<String> hopRequestSeen = new AtomicReference<>();
 
-        try (Fixture fixture = new Fixture(engine, 700, server -> {
+        try (Fixture fixture = new Fixture(700, server -> {
             server.createContext("/headers", exchange -> {
                 exchange.getResponseHeaders().add("Set-Cookie", "a=1; Path=/");
                 exchange.getResponseHeaders().add("Set-Cookie", "b=2; Path=/");
@@ -414,19 +413,14 @@ public class L7ProxyFixesIT {
     }
 
     @Test
-    public void testCoreProxyFixesJdkEngine() throws Exception {
-        runCoreProxyFixes(HttpEngine.JDK_DEFAULT);
-    }
-
-    @Test
     public void testCoreProxyFixesUndertowEngine() throws Exception {
-        runCoreProxyFixes(HttpEngine.UNDERTOW);
+        runCoreProxyFixes();
     }
 
     @Test
     public void testBodyReadTimeoutAppliesAfterHeaders() throws Exception {
         CountDownLatch releaseStall = new CountDownLatch(1);
-        try (Fixture fixture = new Fixture(HttpEngine.JDK_DEFAULT, 700, server -> {
+        try (Fixture fixture = new Fixture(700, server -> {
             server.createContext("/stall", exchange -> {
                 exchange.sendResponseHeaders(200, 0);
                 OutputStream out = exchange.getResponseBody();

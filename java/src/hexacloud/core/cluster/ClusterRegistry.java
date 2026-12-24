@@ -7,6 +7,7 @@ import hexacloud.core.config.ClusterStatePersistence;
 
 public class ClusterRegistry {
     private static final ClusterRegistry INSTANCE = new ClusterRegistry();
+
     private final ConcurrentHashMap<String, Cluster> clusters = new ConcurrentHashMap<>();
 
     private ClusterRegistry() {}

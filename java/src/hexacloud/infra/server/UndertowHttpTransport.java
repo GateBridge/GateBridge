@@ -6,6 +6,7 @@ import io.undertow.server.HttpHandler;
 import io.undertow.server.HttpServerExchange;
 import hexacloud.core.cluster.Cluster;
 import hexacloud.core.cluster.ClusterRegistry;
+import hexacloud.core.server.GatewayMetrics;
 import hexacloud.core.server.PerformanceProfile;
 import hexacloud.core.server.ServerTransport;
 import hexacloud.core.server.TransportState;
@@ -38,34 +39,40 @@ import hexacloud.core.server.connection.ConnectionRegistry;
 public class UndertowHttpTransport implements ServerTransport {
 
     private final Object lifecycleLock = new Object();
+
     private volatile TransportState state = TransportState.NEW;
+
     private volatile Undertow server;
+
     private volatile ConnectionRegistry connectionRegistry;
+
     private volatile java.util.concurrent.ExecutorService virtualExecutor;
+
     private volatile int httpIdleTimeoutMs = Integer.getInteger("gatebridge.http.idleTimeoutMs", 60000);
+
     private final HttpErrorHandler errorHandler = new DefaultHttpErrorHandler();
+
     private final java.util.concurrent.atomic.AtomicInteger activeRequests = new java.util.concurrent.atomic.AtomicInteger(0);
+
     private volatile ReverseProxyService reverseProxyService;
 
     private volatile PerformanceProfile performanceProfile = PerformanceProfile.STANDARD;
+
     private final List<HttpFilter> activeFilters = new CopyOnWriteArrayList<>();
+
     private hexacloud.core.ports.SslContextPort sslContextPort;
 
     // Cached runtime configuration: read in listen()/setPerformanceProfile(), never per request.
-    private volatile boolean fastPathEnabled;
     private volatile int activeRequestsCap;
+
     private volatile boolean legacySinglePortAdmin;
+
     private volatile boolean connectionRegistryEnabled = true;
+
     private volatile boolean socketLifecycleEnabled = true;
 
     private void refreshRuntimeConfiguration() {
         PerformanceProfile profile = this.performanceProfile != null ? this.performanceProfile : PerformanceProfile.STANDARD;
-        String fastPathProp = System.getProperty("gatebridge.fastpath.enabled");
-        if (fastPathProp != null && !fastPathProp.trim().isEmpty()) {
-            fastPathEnabled = Boolean.parseBoolean(fastPathProp.trim());
-        } else {
-            fastPathEnabled = profile.isFastPathEnabled();
-        }
         String capProp = System.getProperty("gatebridge.active.requests.cap");
         int cap = profile.getActiveRequestsCap();
         if (capProp != null && !capProp.trim().isEmpty()) {
@@ -140,7 +147,7 @@ public class UndertowHttpTransport implements ServerTransport {
                 current = this.reverseProxyService;
                 if (current == null) {
                     hexacloud.core.utils.network.HttpClientPoolConfig.applyProfile(this.performanceProfile);
-                    current = new ReverseProxyService(new hexacloud.core.utils.network.JdkHttpProxyClient(), errorHandler);
+                    current = new ReverseProxyService(new hexacloud.core.utils.network.PooledHttpProxyClient(), errorHandler);
                     current.setPerformanceProfile(this.performanceProfile);
                     this.reverseProxyService = current;
                 }
@@ -219,26 +226,28 @@ public class UndertowHttpTransport implements ServerTransport {
                 @Override
                 public void handleRequest(HttpServerExchange exchange) throws Exception {
                     String path = exchange.getRequestPath();
-                    RouteResolution resolution = PathResolver.resolve(path, exchange.getRequestHeaders().getFirst(io.undertow.util.Headers.HOST), registry);
-                    boolean isLocalAllowed = resolution.isLocal() && (legacySinglePortAdmin || !registry.isRouteAdmin(resolution.localRouteName()) || registry.isRoutePublic(resolution.localRouteName()));
-                    boolean canUseFastPath = isLocalAllowed && fastPathEnabled
-                            && registry.isRouteFastPath(resolution.localRouteName())
-                            && (activeFilters.isEmpty() || (activeFilters.size() == 1 && activeFilters.get(0) instanceof CorsFilter));
-
-                    if (canUseFastPath) {
-                        processRequest(exchange, registry, resolution, true);
+                    if ("/health".equals(path)) {
+                        respondJson(exchange, 200, "{\"status\":\"UP\"}");
+                        return;
+                    }
+                    if ("/ready".equals(path)) {
+                        boolean ready = GatewayMetrics.isReady();
+                        respondJson(exchange, ready ? 200 : 503, ready ? "{\"status\":\"READY\"}" : "{\"status\":\"NOT_READY\"}");
                         return;
                     }
 
+                    RouteResolution resolution = PathResolver.resolve(path, exchange.getRequestHeaders().getFirst(io.undertow.util.Headers.HOST), registry);
                     int cap = activeRequestsCap;
                     if (exchange.isInIoThread()) {
                         if (cap <= 0 || activeRequests.incrementAndGet() <= cap) {
                             exchange.dispatch(virtualExecutor, () -> {
+                                GatewayMetrics.requestStarted();
                                 try {
-                                    processRequest(exchange, registry, resolution, false);
+                                    processRequest(exchange, registry, resolution);
                                 } catch (Exception e) {
                                     handleError(exchange, e);
                                 } finally {
+                                    GatewayMetrics.requestFinished();
                                     if (cap > 0) activeRequests.decrementAndGet();
                                 }
                             });
@@ -250,13 +259,21 @@ public class UndertowHttpTransport implements ServerTransport {
                         }
                         return;
                     }
-                    processRequest(exchange, registry, resolution, false);
+                    GatewayMetrics.requestStarted();
+                    try {
+                        processRequest(exchange, registry, resolution);
+                    } catch (Exception e) {
+                        handleError(exchange, e);
+                    } finally {
+                        GatewayMetrics.requestFinished();
+                    }
                 }
             });
 
             server = builder.build();
             server.start();
             state = TransportState.RUNNING;
+            GatewayMetrics.setReady(true);
             DebugUtils.info("HTTP Transport (Undertow) successfully bound and listening on port " + port);
             } catch (Exception e) {
                 server = null;
@@ -271,9 +288,6 @@ public class UndertowHttpTransport implements ServerTransport {
         }
     }
 
-    private static final io.undertow.util.HttpString HEADER_CORS_ORIGIN = io.undertow.util.HttpString.tryFromString("Access-Control-Allow-Origin");
-    private static final io.undertow.util.HttpString HEADER_CORS_METHODS = io.undertow.util.HttpString.tryFromString("Access-Control-Allow-Methods");
-    private static final io.undertow.util.HttpString HEADER_CORS_HEADERS = io.undertow.util.HttpString.tryFromString("Access-Control-Allow-Headers");
     private static final io.undertow.util.AttachmentKey<ConnectionContext> CONNECTION_CONTEXT_KEY = io.undertow.util.AttachmentKey.create(ConnectionContext.class);
 
     io.undertow.connector.ByteBufferPool createByteBufferPool() {
@@ -290,7 +304,13 @@ public class UndertowHttpTransport implements ServerTransport {
         return ConnectionIds.next();
     }
 
-    private void processRequest(HttpServerExchange exchange, RouteRegistry registry, RouteResolution resolution, boolean canUseFastPath) {
+    private static void respondJson(HttpServerExchange exchange, int status, String json) {
+        exchange.setStatusCode(status);
+        exchange.getResponseHeaders().put(io.undertow.util.Headers.CONTENT_TYPE, "application/json; charset=utf-8");
+        exchange.getResponseSender().send(json);
+    }
+
+    private void processRequest(HttpServerExchange exchange, RouteRegistry registry, RouteResolution resolution) {
         ConnectionContext legacyCtx = null;
         ConnectionContext requestCtx = null;
         boolean registryEnabled = connectionRegistryEnabled;
@@ -342,41 +362,6 @@ public class UndertowHttpTransport implements ServerTransport {
         try {
             try {
                 UndertowHttpRequestImpl req = new UndertowHttpRequestImpl(exchange);
-
-                if (canUseFastPath) {
-                    // Set CORS headers directly
-                    exchange.getResponseHeaders().put(HEADER_CORS_ORIGIN, "*");
-                    exchange.getResponseHeaders().put(HEADER_CORS_METHODS, "GET, POST, OPTIONS, PUT, DELETE");
-                    exchange.getResponseHeaders().put(HEADER_CORS_HEADERS, "X-Cluster-Token, Content-Type, Authorization");
-
-                    if (io.undertow.util.Methods.OPTIONS.equals(exchange.getRequestMethod())) {
-                        exchange.setStatusCode(204);
-                        exchange.endExchange();
-                        return;
-                    }
-
-                    BiConsumer<String, PrintWriter> handler = registry.getRoutes().get(resolution.localRouteName());
-                    if (handler != null) {
-                        FastUtf8PrintWriter out = FAST_WRITER.get();
-                        out.reset();
-                        String query = req.getQuery();
-                        String args = query != null ? query : "";
-                        handler.accept(args, out);
-
-                        boolean jsonBody = out.startsWithJson();
-                        byte[] responseBytes = out.toBytes();
-                        String contentType = registry.getRouteContentType(resolution.localRouteName());
-                        if (jsonBody && !contentType.startsWith("application/json")) {
-                            contentType = "application/json; charset=utf-8";
-                        }
-                        exchange.getResponseHeaders().put(io.undertow.util.Headers.CONTENT_TYPE, contentType);
-                        exchange.setStatusCode(200);
-                        exchange.getResponseHeaders().put(io.undertow.util.Headers.CONTENT_LENGTH, String.valueOf(responseBytes.length));
-                        exchange.getResponseSender().send(java.nio.ByteBuffer.wrap(responseBytes));
-                        return;
-                    }
-                }
-
                 UndertowHttpResponseImpl res = new UndertowHttpResponseImpl(exchange);
 
                 // Inline default CorsFilter optimization
@@ -507,6 +492,7 @@ public class UndertowHttpTransport implements ServerTransport {
     }
 
     private void handleError(HttpServerExchange exchange, Exception e) {
+        GatewayMetrics.requestErrored();
         DebugUtils.error("UndertowHttpTransport: Exception caught in pipeline: " + e.getMessage(), e);
         try {
             UndertowHttpResponseImpl res = new UndertowHttpResponseImpl(exchange);
@@ -535,6 +521,7 @@ public class UndertowHttpTransport implements ServerTransport {
             if (executor != null) {
                 executor.shutdownNow();
             }
+            GatewayMetrics.setReady(false);
             closeReverseProxyService();
             state = TransportState.STOPPED;
             DebugUtils.info("HTTP Transport (Undertow) stopped.");
@@ -554,5 +541,4 @@ public class UndertowHttpTransport implements ServerTransport {
         return state == TransportState.RUNNING;
     }
 
-    private static final ThreadLocal<FastUtf8PrintWriter> FAST_WRITER = ThreadLocal.withInitial(FastUtf8PrintWriter::new);
 }

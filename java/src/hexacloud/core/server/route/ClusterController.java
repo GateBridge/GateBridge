@@ -12,6 +12,7 @@ import hexacloud.core.utils.json.JsonSerializer;
 public class ClusterController implements RouteController {
 
     private final Cluster cluster;
+
     private final ClusterService clusterService;
 
     public ClusterController(Cluster cluster) {

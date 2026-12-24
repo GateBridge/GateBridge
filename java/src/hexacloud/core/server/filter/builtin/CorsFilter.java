@@ -4,7 +4,9 @@ import hexacloud.core.server.filter.HttpFilter;
 import hexacloud.core.server.filter.HttpFilterChain;
 import hexacloud.core.server.filter.HttpRequest;
 import hexacloud.core.server.filter.HttpResponse;
+import hexacloud.core.server.filter.Order;
 
+@Order(0)
 public class CorsFilter implements HttpFilter {
 
     @Override
