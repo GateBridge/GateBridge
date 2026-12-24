@@ -76,9 +76,9 @@ This immediately releases all active network listeners (HTTP, Telnet, WebSockets
 
 ## Push-Based Passive Telemetry
 
-Nodes can push their telemetry metrics actively using the REST API:
-- **HTTP Path:** `/clusters/<clusterName>/telemetry?host=<host>&port=<port>&cpu=<cpu>&ram=<ram>&language=<language>&status=<status>&event=<eventName>&protocol=<protocol>&format=<format>`
-- **Telnet Command:** `TELEMETRY <host> <port> cpu=<cpu> ram=<ram> language=<language> status=<status> event=<eventName> protocol=<protocol> format=<format>`
+Nodes can push their telemetry metrics actively:
+- **HTTP Path:** `GET/POST /v1/telemetry?host=<host>&port=<port>&cpu=<cpu>&ram=<ram>&language=<language>&status=<status>&event=<eventName>&protocol=<protocol>&format=<format>` on the token-protected management listener (`GB_ADMIN_PORT`, default `127.0.0.1:9090`; send `Authorization: Bearer <token>` or `X-Admin-Token: <token>`).
+- **Telnet Command:** `TELEMETRY <host> <port> cpu=<cpu> ram=<ram> language=<language> status=<status> event=<eventName> protocol=<protocol> format=<format>` (prefix with the cluster token when `requireToken` is enabled).
 
 The optional `event` parameter dispatches a `ClusterEvent.NodeEventSubmitted` event. `protocol` and `format` describe how the source service produced the event, for example `protocol=grpc format=json` or `protocol=ws format=cloudevent`. Any extra key/value parameters are forwarded as event attributes, except reserved fields and authentication tokens.
 
@@ -86,9 +86,11 @@ Refer to [Ping Health-Check Contracts](ping-api-contract.md) for full details.
 
 ## API Versioning & Auth Bypass
 
-Internal framework telemetry and management endpoints are exposed under the `/v1/` URI prefix (e.g., `/v1/clusters`).
-- **Path Normalization**: Incoming request paths are automatically normalized to strip the `/v1/` prefix before routing.
-- **Authentication Bypass**: In `TokenAuthFilter`, normalized public endpoints mapped under `/v1/` (such as ping endpoints or telemetry push hooks) bypass authentication verification if configured as public.
+Internal management and telemetry endpoints are exposed under the `/v1/` prefix on the management listener (default `127.0.0.1:9090`, token required: `GB_ADMIN_TOKEN`). Routes include `/v1/list_clusters`, `/v1/get_nodes`, `/v1/get_nodes_json`, `/v1/telemetry`, `/v1/register`, `/v1/deregister`, `/v1/set_timeout`, `/v1/set_rate_limit`, `/v1/set_allowed_ips`, and `/v1/create_cluster` (see `ClusterController`).
+
+- **Path Normalization**: `UndertowManagementTransport` resolves `/v1/...` paths against the registry and requires a valid admin token on every request (including `/metrics`).
+- **Authentication**: `/v1/*` routes are not protected by `TokenAuthFilter` alone; the management listener enforces `Authorization: Bearer <token>` or `X-Admin-Token: <token>` before dispatch, and returns `401` when the token is missing or wrong.
+- **Data listener**: `/health` and `/ready` are built into the HTTP data listener (`base_port + 1`), along with the L7 proxy routes.
 
 ## Cluster Routing Modes
 

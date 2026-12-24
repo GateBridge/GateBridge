@@ -25,7 +25,7 @@ Welcome to the comprehensive architecture guide for **GateBridge**. This documen
    - [Connection Lifecycle Subsystem (`hexacloud.core.server.connection`)](#connection-lifecycle-subsystem-hexacloudcoreserverconnection)
 5. [Loom Virtual Threading Model (`ThreadManager`)](#5-loom-virtual-threading-model-threadmanager)
    - [Virtual Threads vs. Platform Carrier Threads](#virtual-threads-vs-platform-carrier-threads)
-   - [The "Fixed 9 OS Threads" Runtime Guarantee](#the-fixed-9-os-threads-runtime-guarantee)
+   - [Thread Footprint Is Not Fixed](#thread-footprint-is-not-fixed)
    - [`ThreadManager` API Reference](#threadmanager-api-reference)
    - [Loom Execution Best Practices](#loom-execution-best-practices)
 6. [DevOps Terminal UI Subsystem (`hexacloud.core.tui`)](#6-devops-terminal-ui-subsystem-hexacloudcoretui)
@@ -33,11 +33,10 @@ Welcome to the comprehensive architecture guide for **GateBridge**. This documen
    - [Event-Driven Screen Redraw Model](#event-driven-screen-redraw-model)
    - [Real-Time OS Thread Classification (App vs. Daemon)](#real-time-os-thread-classification-app-vs-daemon)
    - [System.out/System.err Redirection & Toggle Mode](#systemoutsystemerr-redirection--toggle-mode)
-   - [Native JNI & Platform Portability Hierarchy](#native-jni--platform-portability-hierarchy)
 7. [Multi-JDK Source Overlay Build System](#7-multi-jdk-source-overlay-build-system)
-   - [Cascading Version Inheritance Architecture](#cascading-version-inheritance-architecture)
+   - [Overlay Architecture](#overlay-architecture)
    - [Build Pipeline Flow](#build-pipeline-flow)
-   - [Bytecode Verification](#bytecode-verification)
+   - [Java 17 Overlay Build](#java-17-overlay-build)
 8. [Contributor Architecture Rules & Standards](#8-contributor-architecture-rules--standards)
    - [Zero Magic Numbers Rule](#zero-magic-numbers-rule)
    - [Non-Blocking Loom Execution Standards](#non-blocking-loom-execution-standards)
@@ -50,7 +49,7 @@ Welcome to the comprehensive architecture guide for **GateBridge**. This documen
 
 ## 1. System Overview & Engineering Philosophy
 
-GateBridge is an embeddable, ultra-lightweight Java cluster gateway and telemetry control plane designed to execute efficiently inside resource-constrained server instances (such as 1 vCPU instances with 512MB to 1GB RAM) while scaling to tens of thousands of concurrent client sessions.
+GateBridge is an embeddable, lightweight Java cluster gateway and telemetry control plane designed to execute efficiently inside resource-constrained server instances while scaling to thousands of concurrent client sessions. Java 21 is the default runtime (virtual threads); a Java 17 overlay provides bounded platform-thread fallbacks. The minimum supported runtime is Java 17.
 
 ### High-Performance Lightweight Gateway
 
@@ -63,7 +62,7 @@ Traditional enterprise gateways (such as Spring Cloud Gateway, Zuul, or Envoy si
 
 ### Loom Concurrency vs. Legacy Thread Pools
 
-Concurrency in GateBridge is architected around **Java 21 Project Loom (Virtual Threads)** rather than legacy OS platform thread pools or reactive callback chains:
+On the default Java 21 build, concurrency in GateBridge uses **Project Loom (Virtual Threads)**. The Java 17 overlay substitutes bounded platform-thread pools via `ThreadManager` (see `docs/thread-manager.md`).
 
 | Architecture Pattern | Memory Footprint | Complexity & Stack Traces | Context-Switch Cost |
 |---|---|---|---|
@@ -128,9 +127,9 @@ graph LR
         CorePorts["hexacloud.core.ports - GatewayBuilderPort, SslContextPort, RunningGatewayPort"]
         CoreEngine["hexacloud.core.* - Cluster, RouteRegistry, ThreadManager, EventBus"]
         Transports["hexacloud.infra.server.* - Undertow HTTP, Telnet, WebSockets, TCP Proxy"]
-        TUI["hexacloud.core.tui.* - DevOps Terminal Console and JNI Engine"]
-        SysRoutes["System Routes - /v1/clusters, /v1/ping, /v1/telemetry"]
-        BuildEngine["source-overlay-plugin - JDK 8, JDK 17, JDK 21 Multi-Target Build"]
+        TUI["java/src-tui - DevOps Terminal Console (tui4j)"]
+        SysRoutes["Management /v1/list_clusters, /v1/get_nodes, /v1/telemetry (+ /metrics, token required)"]
+        BuildEngine["source-overlay-plugin - JDK 17 / JDK 21 build"]
     end
 
     subgraph ENT ["Enterprise Extensions (GateBridge/gatebridge-enterprise)"]
@@ -158,8 +157,8 @@ The public open-source repository provides the entire operational engine:
 - **Multi-Protocol Transports**: Simultaneous Telnet, Undertow HTTP REST & L7 reverse proxy, WebSocket event streaming, and Layer 4 TCP proxy tunneling.
 - **Dynamic Route Autodiscovery**: Automated reflection-based scanner identifying `@RouteMapping` controllers and `@Subscribe` event listeners.
 - **System API Endpoints**: Pre-registered `/v1/*` routes providing health status, cluster metrics, and push telemetry interfaces.
-- **DevOps Terminal UI**: ANSI/JNI real-time dashboard displaying system load, OS thread breakdowns, and event streams.
-- **Multi-JDK Build Tooling**: Maven source overlay plugin enabling compilation across Java 8, 17, and 21.
+- **DevOps Terminal UI**: optional tui4j dashboard (`java/src-tui`) displaying system load, thread breakdowns, and event streams. Not started by `EdgeMain`.
+- **Multi-JDK Build Tooling**: Maven source overlay plugin enabling compilation for Java 17 and Java 21 (Java 8 removed); the shaded `-edge.jar` is the runnable artifact.
 
 ### Enterprise Extensions (`GateBridge/gatebridge-enterprise`)
 
@@ -176,7 +175,7 @@ The private/enterprise repository provides enterprise-grade infrastructure adapt
 
 ```mermaid
 graph TD
-    ClientHttp(["HTTP REST / L7 Clients"]) -->|Port base + 1| UT["Undertow HTTP Server / HttpTransport"]
+    ClientHttp(["HTTP REST / L7 Clients"]) -->|Port base + 1| UT["UndertowHttpTransport"]
     ClientWs(["WebSocket Clients"]) -->|Port base + 2| WS["WsTransport"]
     ClientTelnet(["Telnet Terminal / Scripts"]) -->|Port base| TEL["TelnetTransport"]
     ClientTcp(["Raw TCP Clients"]) -->|Port base + 3| TCP["TcpProxyTransport"]
@@ -194,8 +193,8 @@ graph TD
         IpFilt["IpRestrictionFilter - Order 10"]
         RateFilt["RateLimitFilter - Order 20"]
         AuthFilt["TokenAuthFilter - Order 30"]
-        ExtAuth["ExternalAuthFilter - Order 40"]
-        CustomFilt["User Custom Filters - Order 50+"]
+        ExtAuth["ExternalAuthFilter - Order 20 (optional)"]
+        CustomFilt["User Custom Filters - @Order (default 100)"]
 
         FC --> Cors --> IpFilt --> RateFilt --> AuthFilt --> ExtAuth --> CustomFilt
     end
@@ -225,12 +224,12 @@ graph TD
 
     subgraph Layer5 ["5. Forwarding & Upstream Adapters"]
         RevProxy["ReverseProxyService"]
-        JdkClient["JdkHttpProxyClient"]
+        PooledClient["PooledHttpProxyClient"]
         TcpTunnel["Bidirectional Virtual Thread Tunnel"]
         PingSched["ThreadPingScheduler"]
         MultiPing["MultiProtocolPingAdapter"]
 
-        RevProxy --> JdkClient
+        RevProxy --> PooledClient
         TCP --> TcpTunnel
         PingSched --> MultiPing
     end
@@ -247,7 +246,7 @@ graph TD
     %% Connections across layers
     UT -->|Dispatch Virtual Thread| FC
     FC --> PathRes
-    LocalCheck -->|Yes - Fast Path| RouteExec["RouteController Execution"]
+    LocalCheck -->|Yes| RouteExec["RouteController Execution"]
     ClusterCheck -->|Match| ClusterMod
     IngressCheck -->|Match| ClusterMod
     RR --> RevProxy
@@ -268,7 +267,7 @@ graph TD
     class FC,Cors,IpFilt,RateFilt,AuthFilt,ExtAuth,CustomFilt filter;
     class PathRes,Norm,LocalCheck,IngressCheck,ClusterCheck,RouteExec routing;
     class CRegistry,ClusterMod,RR,CSP domain;
-    class RevProxy,JdkClient,TcpTunnel,PingSched,MultiPing forward;
+    class RevProxy,PooledClient,TcpTunnel,PingSched,MultiPing forward;
     class Bus,TUIConsole,WSBroadcast obs;
 ```
 
@@ -277,7 +276,8 @@ graph TD
 | Component | Package | Primary Architectural Responsibility |
 |---|---|---|
 | `ServerManager` | `hexacloud.core.server` | Coordinates transport listeners, applies performance profiles, binds SSL contexts, and orchestrates lifecycle teardowns. |
-| `UndertowHttpTransport` | `hexacloud.infra.server` | High-throughput Undertow HTTP server hosting REST endpoints, `/v1/*` admin APIs, and L7 reverse proxy forwarding. |
+| `UndertowHttpTransport` | `hexacloud.infra.server` | Undertow HTTP data listener (`base_port + 1`): `/health`, `/ready`, and L7 reverse proxy forwarding. |
+| `UndertowManagementTransport` | `hexacloud.infra.server` | Token-protected management listener (`gatebridge.admin.port` / `GB_ADMIN_PORT`): `/v1/*` cluster API and `/metrics`. |
 | `TcpProxyTransport` | `hexacloud.infra.server` | Layer 4 TCP proxy load-balancing raw socket streams across backend nodes with bidirectional virtual thread tunneling. |
 | `TelnetTransport` | `hexacloud.infra.server` | Text-based command console for interactive administration and low-latency scripting. |
 | `WsTransport` | `hexacloud.infra.server` | Real-time WebSocket push broadcaster streaming cluster status updates and telemetry metrics to clients. |
@@ -285,10 +285,10 @@ graph TD
 | `ConnectionContext` | `hexacloud.core.server.connection` | Abstraction representing the state, protocol metadata, remote address, and activity timestamps of active transport connections. |
 | `HttpFilterChainImpl` | `hexacloud.core.server.filter` | Ordered interceptor pipeline executing security, rate-limiting, and telemetry filters prior to route execution. |
 | `PathResolver` | `hexacloud.core.server.route` | Resolves incoming URIs, normalizes `/v1/` prefixes, enforces local route precedence, and matches Ingress `RouteRule` patterns. |
-| `ReverseProxyService` | `hexacloud.infra.server` | Streams HTTP requests and chunked responses between clients and upstream nodes, injecting `X-Forwarded-*` headers and harvesting passive telemetry. |
+| `ReverseProxyService` | `hexacloud.infra.server` | Streams HTTP requests and responses through `PooledHttpProxyClient`, injecting `X-Forwarded-*` headers and harvesting passive telemetry. |
 | `Cluster` | `hexacloud.core.cluster` | Aggregate root managing cluster topology, routing modes (`TELEMETRY_ONLY`, `LOAD_BALANCER_ONLY`, `HYBRID`), and thread-safe batch state persistence. |
 | `ThreadPingScheduler` | `hexacloud.infra.network` | Virtual-thread-backed scheduler executing active multi-protocol health checks (`HTTP`, `WEBSOCKET`, `TCP`, `UDP`, `GRPC`). |
-| `TerminalUI` | `hexacloud.core.tui` | Event-driven DevOps console with JNI terminal hooks, dynamic thread categorization, and log interception. |
+| `TerminalUI` | `hexacloud.core.tui` (`java/src-tui`) | Optional tui4j DevOps console with event-driven rendering and log interception. |
 
 ---
 
@@ -311,7 +311,7 @@ sequenceDiagram
     participant Node as "Upstream ServerNode"
     participant EB as ClusterEventBusManager
 
-    Client->>UT: HTTP GET /clusters/api-cluster/users?id=42
+    Client->>UT: HTTP GET /proxy/users?id=42 (route rule)
     Note over UT: Undertow IO Thread accepts connection
     UT->>VT: Dispatch to Virtual Thread (activeRequests <= 1500)
     VT->>FC: Execute Filter Chain (CORS -> IP -> RateLimit -> TokenAuth)
@@ -324,23 +324,25 @@ sequenceDiagram
     rect rgb(30, 30, 46)
         Note over RPS, Node: Streaming Upstream Forwarding
         RPS->>RPS: Inject X-Forwarded-For, X-Forwarded-Proto, X-Forwarded-Host
-        RPS->>Node: JdkHttpProxyClient.execute(targetUrl, method, headers, bodyStream)
-        Node-->>RPS: HTTP 200 OK (Transfer-Encoding: chunked, X-Telemetry-CPU: 24%)
+        RPS->>Node: PooledHttpProxyClient.execute(targetUrl, method, headers, bodyStream)
+        Node-->>RPS: HTTP 200 OK (Streamed body, X-Telemetry-CPU: 24%)
     end
 
     RPS->>EB: updateTelemetryServer(cpu=24%, latency=12ms)
-    RPS->>Client: Stream Response Body (8KB Bounded Buffer Pool)
-    Note over RPS, Client: Connection complete - buffer recycled to pool
+    RPS->>Client: Stream Response Body (per-connection reusable buffer)
+    Note over RPS, Client: Connection complete - socket returned to endpoint pool
 ```
 
 #### Step-by-Step Breakdown:
 1. **Connection Ingress**: The Undertow I/O thread receives the socket connection and extracts request metadata.
-2. **Virtual Thread Handoff**: If the active request count is within system limits (default max 1,500 concurrent in-flight dispatches per gateway), the request is dispatched to `virtualExecutor = ThreadManager.newVirtualThreadPool()`.
+2. **Virtual Thread Handoff**: If the active request count is within the profile's cap (`PerformanceProfile.getActiveRequestsCap()`, for example 2,500 for `BALANCED_1GB`, 1,500 for `RESILIENT`, disabled/0 for `STANDARD` and `MAX_PERFORMANCE`), the request is dispatched to `virtualExecutor = ThreadManager.newVirtualThreadPool()`; otherwise it is shed with 503.
 3. **Filter Pipeline Execution**: The ordered filter chain evaluates:
-   - `CorsFilter` (Order 0): Handles CORS pre-flight `OPTIONS` requests immediately with status 204.
+   - `CorsFilter` (Order 0): Adds CORS headers and handles pre-flight `OPTIONS` requests with status 204.
    - `IpRestrictionFilter` (Order 10): Validates client IP against comma-delimited whitelist patterns.
-   - `RateLimitFilter` (Order 20): Evaluates client IP against configured request token buckets.
+   - `RateLimitFilter` (Order 20): Evaluates client IP against configured request limits.
+   - `ExternalAuthFilter` (Order 20, optional): Calls the configured `authService(...)` when enabled.
    - `TokenAuthFilter` (Order 30): Validates cluster secret token (`X-Cluster-Token` or query parameter) unless the target route is public or normalized under `/v1/`.
+   - Custom filters: ordered by `@Order` (default 100).
 4. **Path Resolution & Routing Precedence**: `PathResolver` evaluates the request path:
    - Strips `/v1/` prefixes.
    - Checks local internal routes registered in `RouteRegistry`. Local routes take precedence to prevent Ingress wildcard shadowing.
@@ -349,7 +351,7 @@ sequenceDiagram
 5. **Round-Robin Node Selection**: `Cluster.selectNode()` executes a thread-safe, overflow-safe atomic index increment (`(roundRobinIndex.getAndIncrement() & Integer.MAX_VALUE) % onlineNodes.size()`), ignoring nodes flagged as `telemetryOnly` or `OFFLINE`.
 6. **Reverse Proxy Streaming**: `ReverseProxyService` attaches `X-Forwarded-*` headers and streams the request payload upstream.
 7. **Passive Telemetry Extraction**: Upstream response headers (`X-Telemetry-CPU`, `X-Telemetry-RAM`, `X-Node-CPU`, `X-Node-RAM`) and measured round-trip latency are parsed and dispatched to `ClusterEventBusManager`.
-8. **Chunked Streaming Response**: The response body is transferred to the client using a bounded buffer pool (`BUFFER_POOL`), preventing heap memory spikes.
+8. **Streaming Response**: `PooledHttpProxyClient.PooledBodyStream.transferTo(...)` streams the upstream body to the client through the connection's reusable buffer; any other `HttpProxyClient` implementation falls back to an 8 KiB streaming buffer.
 
 ### Layer 4 Raw TCP Proxy Tunneling Lifecycle
 
@@ -521,26 +523,18 @@ Project Loom introduces **Virtual Threads** (managed entirely in heap memory by 
 +-----------------------------------------------------------------------+
 ```
 
-### The "Fixed 9 OS Threads" Runtime Guarantee
+### Thread Footprint Is Not Fixed
 
-In standard deployment benchmarks, GateBridge maintains a deterministic OS platform thread footprint. Even when serving hundreds of active WebSocket connections, scheduling dozens of node health checks, and proxying HTTP traffic, the operating system thread monitor reveals **exactly 9 OS platform threads**:
+GateBridge does **not** guarantee a fixed number of OS threads. The actual count in a
+JVM depends on the JVM/GC threads, Undertow IO and worker threads (derived from
+`Runtime.availableProcessors()` and the container cpuset), which transports are
+enabled, the ping scheduler, and the virtual-thread carrier pool on Java 21. On the
+Java 17 overlay, `newVirtualThreadPool()` is a bounded platform-thread pool
+(`max(4, min(256, availableProcessors * 2))`), not virtual threads.
 
-```text
-Total OS Threads: 9
-├── Base JVM Runtime Threads (6)
-│   ├── main (JVM bootstrap thread)
-│   ├── Reference Handler
-│   ├── Finalizer
-│   ├── Signal Dispatcher
-│   ├── Common-Cleaner
-│   └── Notification Thread
-└── Loom Infrastructure Carrier Threads (3)
-    ├── ForkJoinPool-1-worker-1      (Executes virtual tasks)
-    ├── ForkJoinPool-1-delayScheduler (Maintains virtual thread sleep timers)
-    └── VirtualThread-unblocker      (Wakes virtual threads on I/O readiness)
-```
-
-Because all application tasks, network workers, and scheduled health pings are executed on virtual threads, **the total count of OS threads does not grow with traffic load**.
+Older versions of this document claimed "exactly 9 OS threads"; that was never a
+contract and has been removed. Use `jcmd <pid> Thread.print` or the OS thread monitor
+to measure the real footprint for a deployment.
 
 ### `ThreadManager` API Reference
 
@@ -571,9 +565,10 @@ public class ThreadManager {
 }
 ```
 
-#### Key Implementation Details:
-- **Scheduled Virtual Executor**: `ThreadManager.newScheduledThreadPool()` constructs a `ScheduledThreadPoolExecutor` whose internal thread factory produces virtual threads via `Thread.ofVirtual().name(namePrefix, 0).factory()`. When a scheduled task executes `Thread.sleep()` or pauses between polling intervals, **the physical carrier thread is immediately released**, reducing CPU idle consumption to `0.0%`.
-- **Per-Task Virtual Thread Pool**: `ThreadManager.newVirtualThreadPool()` delegates to `Executors.newVirtualThreadPerTaskExecutor()`, providing instantaneous task dispatch without task queuing bottlenecks or thread exhaustion exceptions.
+#### Key Implementation Details (Java 21):
+- **Scheduled Virtual Executor**: `ThreadManager.newScheduledThreadPool()` uses `Thread.ofVirtual().name(namePrefix, 0).factory()` so scheduled tasks run on virtual threads.
+- **Per-Task Virtual Thread Pool**: `ThreadManager.newVirtualThreadPool()` delegates to `Executors.newVirtualThreadPerTaskExecutor()`.
+- **Java 17 overlay**: bounded daemon platform-thread pools for both methods; see `docs/thread-manager.md`.
 
 ### Loom Execution Best Practices
 
@@ -587,9 +582,9 @@ public class ThreadManager {
 
 ---
 
-## 6. DevOps Terminal UI Subsystem (`hexacloud.core.tui`)
+## 6. DevOps Terminal UI Subsystem (`java/src-tui/hexacloud/core/tui`)
 
-The DevOps Terminal UI is an interactive, ANSI-driven dashboard providing real-time telemetry, live thread categorization, cluster configuration, and log inspection directly from the terminal console.
+The DevOps Terminal UI is an optional interactive dashboard built on the `tui4j` library (`java/src-tui`, shared by the Java 17 and 21 builds). It provides cluster/node views, configuration prompts, a recent-events feed and log inspection. It is not started by `EdgeMain` and `tui4j` is excluded from the shaded `-edge.jar`.
 
 ```text
 +=============================================================================+
@@ -614,187 +609,97 @@ The DevOps Terminal UI is an interactive, ANSI-driven dashboard providing real-t
 
 ### TUI Subsystem Decomposition
 
-The TUI subsystem is modularly partitioned into isolated components:
-
 ```text
-hexacloud.core.tui
-├── TerminalUI.java              -> Main coordinator, life cycle & reactor loop
+java/src-tui/hexacloud/core/tui
+├── TerminalUI.java              -> Coordinator implementing TerminalUiPort (tui4j Program)
 ├── TerminalUiFactory.java       -> Fluent builder configuring TUI permissions
-├── TuiState.java                -> View state, active focus, cursor positions
-├── TuiRenderer.java             -> Canvas renderer, border drawing, ANSI styling
-├── TuiKeyHandler.java           -> Keycode dispatcher (arrows, enter, shortcuts)
-├── TuiPrompts.java              -> Interactive dialog modals (suspends raw mode)
-├── TuiConstants.java            -> ANSI colors, panel focus IDs, refresh delays
-├── TuiFrameBuffer.java          -> Double-buffered frame generator & atomic flush
-├── engine
-│   ├── TuiEventLoop.java        -> Single-threaded event reactor handling UIEvent queue
-│   └── UIEvent.java             -> Typed event hierarchy (KeyPress, Resize, Redraw, Action, Shutdown)
-├── model
-│   └── NodeView.java            -> Immutable ServerNode snapshot preventing partial render reads
-├── view
-│   ├── DashboardViewRenderer.java    -> Primary 2-column cluster/node dashboard
-│   ├── ClusterDetailViewRenderer.java -> Detailed node inspection & config
-│   ├── NodeConfigViewRenderer.java   -> Ping path, token headers, protocols
-│   └── FullLogsViewRenderer.java     -> Scrollable system logs viewer
-└── utils.terminal
-    ├── AnsiEscapeParser.java    -> Stateful universal ANSI escape byte stream parser
-    └── NativeTerminal.java      -> JNI terminal wrapper & SIGWINCH self-pipe listener
+├── GateBridgeTuiApp.java        -> tui4j application model/update/view wiring
+├── TuiState.java                -> View state and dashboard data
+├── TuiKeyHandler.java           -> Key dispatcher (arrows, enter, shortcuts)
+├── TuiPrompts.java / TuiPrompt  -> Interactive dialog modals
+├── TuiConstants.java            -> Labels, panel IDs and refresh constants
+├── model/NodeView.java          -> Immutable ServerNode snapshot for renderers
+└── view
+    ├── DashboardViewRenderer.java     -> Primary cluster/node dashboard
+    ├── ClusterDetailViewRenderer.java -> Node inspection and config
+    ├── NodeConfigViewRenderer.java    -> Ping path, token headers, protocols
+    ├── FullLogsViewRenderer.java      -> Scrollable system logs viewer
+    └── TuiPanels.java                 -> tui4j styled panels
 ```
+
+Input parsing, alternate-screen handling, resize events and rendering are provided by
+`tui4j`; GateBridge does not ship a JNI terminal wrapper, native library or custom ANSI
+escape parser.
 
 ### Event-Driven Screen Redraw Model
 
-Unlike conventional console applications that run tight, CPU-burning rendering loops (e.g. refreshing every 100ms regardless of changes), the GateBridge TUI is **100% event-driven**:
+The TUI is driven by `tui4j`'s event runtime rather than a fixed polling render loop:
 
-```mermaid
-graph TD
-    subgraph Triggers ["Redraw Event Sources"]
-        E1["Cluster Event Bus: Status / Telemetry"]
-        E2["TuiInputReader: Keystroke Parsed by AnsiEscapeParser"]
-        E3["SIGWINCH Self-Pipe: Resize Signal 2000"]
-    end
-
-    subgraph Coordinator ["TuiEventLoop Single-Threaded Reactor"]
-        Queue[("eventQueue: LinkedBlockingQueue<UIEvent>")]
-        MainLoop["Reactor Thread: eventQueue.take()"]
-        Dispatch["Dispatch to TuiKeyHandler & TuiState"]
-        Render["TuiRenderer + TuiFrameBuffer.flushToTerminal"]
-    end
-
-    E1 -->|postEvent: RedrawEvent| Queue
-    E2 -->|postEvent: KeyPressEvent| Queue
-    E3 -->|postEvent: ResizeEvent| Queue
-
-    Queue -->|Take Event| MainLoop
-    MainLoop --> Dispatch
-    Dispatch --> Render
-    Render -->|Wait for next event| MainLoop
-
-    classDef src fill:#313244,stroke:#89b4fa,stroke-width:1px,color:#cdd6f4;
-    classDef coord fill:#1e1e2e,stroke:#a6e3a1,stroke-width:2px,color:#cdd6f4;
-    class E1,E2,E3 src;
-    class Queue,MainLoop,Dispatch,Render coord;
-```
-
-1. **Zero-CPU Idle Sleep**: The event reactor thread in `TuiEventLoop` blocks on `eventQueue.take()`. When no user inputs or cluster events occur, **CPU utilization is 0.0%**.
-2. **Keyboard Polling & ANSI Parsing**: A lightweight virtual thread (`TuiInputReader`) polls keyboard input using `NativeTerminal.readKey()`. Raw escape sequences are parsed statefully by `AnsiEscapeParser` into `UIEvent` objects posted to `TuiEventLoop`.
-3. **`SIGWINCH` Self-Pipe Signal**: Thin C native wrapper (`hexaterminal.c`) intercepts `SIGWINCH` window resize signals asynchronously using a self-pipe and pushes signal byte `2000` to the Java input stream, triggering instant `ResizeEvent` redraws.
-4. **Immutable Render Snapshots (`NodeView`)**: `TuiRenderer` creates point-in-time `NodeView` snapshots from `ServerNode` instances before drawing to prevent race conditions during active background telemetry updates.
-5. **Atomic Double-Buffering (`TuiFrameBuffer`)**: Frame output strings are double-buffered in `TuiFrameBuffer` and flushed to standard output in a single I/O operation (`flushToTerminal()`), eliminating terminal visual flickering.
-
-### Real-Time OS Thread Classification (App vs. Daemon)
-
-The TUI dashboard actively interrogates the JVM `ThreadMXBean` to classify threads into distinct categories:
-- **Application OS Threads**: User-created platform threads executing business logic.
-- **Daemon OS Threads**: Internal JVM threads (GC workers, signal handlers, finalizers).
-- **Metric Formula**: Displays `OS Threads: total (App: total - daemon, Daemon: daemon)`.
-
-This provides real-time visibility into thread leakage and confirms that Loom virtual tasks do not spawn unmanaged platform threads.
+1. **Input/resize**: `tui4j` parses terminal input and resize signals.
+2. **External refresh**: `TerminalUI.triggerRedraw()` sends `GateBridgeTuiApp.ExternalRefreshMsg`
+   to the running `Program`, so background cluster/ping/telemetry updates refresh the
+   view without a busy loop.
+3. **Immutable snapshots**: renderers read `NodeView` snapshots instead of live mutable
+   `ServerNode` fields, avoiding torn reads while ping/telemetry threads update state.
 
 ### System.out/System.err Redirection & Toggle Mode
 
-- **Stream Hijacking (`redirectSystemOut = true`)**: `PrintStreamFactory` wraps `System.out` and `System.err` in a thread-safe circular ring buffer. Log outputs are routed into the TUI log panel rather than corrupting the interactive terminal canvas.
-- **Detachable Toggle Mode (`startToggleMode()`)**:
-  - Bootstraps gateways in the background while printing regular log lines to stdout.
-  - Pressing `ENTER` or `M` attaches the interactive full-screen TUI immediately, engaging the ANSI Alternate Screen Buffer (`\e[?1049h`).
-  - Pressing `Q` or `ESC` detaches the TUI, exiting the Alternate Screen Buffer (`\e[?1049l`) and restoring terminal canonical mode without interrupting running gateways or terminating the JVM.
+- **Stream capture (`redirectSystemOut = true`)**: `PrintStreamFactory` wraps
+  `System.out` and `System.err` into a thread-safe ring buffer so logs appear in the TUI
+  log panel instead of corrupting the dashboard.
+- **Detachable toggle mode**: the showcase can bootstrap gateways in the background
+  while printing normal logs and attach the full-screen TUI on demand. Terminal raw mode
+  and alternate screen handling are owned by `tui4j`.
 
-### Native JNI & Platform Portability Hierarchy
+### Thread display
 
-The TUI keystroke reading, resize signal processing, and cursor rendering utilizes a 3-tier fallback hierarchy:
-
-```text
-Tier 1: Native JNI Mode (libhexaterminal.so / .dylib / .dll)
-   │  Direct OS ioctl / tcsetattr / SIGWINCH self-pipe signal handling
-   ▼ (If native library missing)
-Tier 2: Pure Java stty Fallback (Unix / Linux / macOS)
-   │  Spawns background process: "stty raw -echo < /dev/tty" + AnsiEscapeParser
-   ▼ (If not on Unix or stty unavailable)
-Tier 3: ANSI Emulation Fallback (Windows / Headless CI)
-      Standard System.in line buffer & universal AnsiEscapeParser escape sequence decoding
-```
-
-Developers can configure custom JNI libraries via JVM arguments (`-Dgatebridge.jni.path=/path/to/libhexaterminal.so`), environment variables (`GATEBRIDGE_JNI_PATH`), or programmatic invocation (`NativeTerminal.loadJni(...)`).
+The dashboard reports thread state from the JVM `ThreadMXBean` (application vs daemon
+threads and total OS thread count at a point in time). This is an observation, not a
+fixed guarantee; see "Thread Footprint Is Not Fixed" above.
 
 ---
 
 ## 7. Multi-JDK Source Overlay Build System
 
-GateBridge provides native support for Java 21, Java 17, and legacy Java 8 deployments using a single unified Git codebase.
+GateBridge supports **Java 17** and **Java 21** from a single Git codebase. Java 8
+support (the `java/src-java8` overlay, `-Pjava8` profile and Java 8 CI jobs) was
+removed because it was untested and carried a divergent proxy path. The minimum
+supported runtime is Java 17.
 
-### Cascading Version Inheritance Architecture
+### Overlay Architecture
 
-Rather than maintaining separate long-lived git branches for each Java version (which leads to code drift and cherry-picking overhead), GateBridge uses the custom **Maven Source Overlay Plugin** (`source-overlay-plugin`):
-
-```mermaid
-graph TD
-    subgraph Inputs ["Source Trees"]
-        J21Base["java/src/ - Java 21 Baseline: Virtual Threads, Records, Patterns"]
-        J17Overlay["java/src-java17/ - Java 17 Overlay: Platform Thread Adapters"]
-        J8Overlay["java/src-java8/ - Java 8 Overlay: Java 8 Compatible Syntax & Pools"]
-    end
-
-    subgraph Mojo ["SourceOverlayMojo Phase: generate-sources"]
-        Detect{"Detect Profile / release Target"}
-        ApplyCascade["Cascading File Overwrite"]
-        TargetDir[("target/generated-sources/overlay")]
-    end
-
-    subgraph Compile ["Compilation Phase"]
-        Compiler["maven-compiler-plugin"]
-        Bytecode8["Java 8 Bytecode Major Version 52"]
-        Bytecode21["Java 21 Bytecode Major Version 65"]
-    end
-
-    J21Base --> ApplyCascade
-    J17Overlay --> ApplyCascade
-    J8Overlay --> ApplyCascade
-
-    Detect -->|Profile: -Pjava8| ApplyCascade
-    Detect -->|Profile: -Pjava21| TargetDir
-
-    ApplyCascade --> TargetDir
-    TargetDir --> Compiler
-
-    Compiler -->|-Pjava8| Bytecode8
-    Compiler -->|-Pjava21| Bytecode21
-
-    classDef src fill:#313244,stroke:#89b4fa,stroke-width:1px,color:#cdd6f4;
-    classDef mojo fill:#1e1e2e,stroke:#f9e2af,stroke-width:2px,color:#cdd6f4;
-    classDef comp fill:#313244,stroke:#a6e3a1,stroke-width:1px,color:#cdd6f4;
-
-    class J21Base,J17Overlay,J8Overlay src;
-    class Detect,ApplyCascade,TargetDir mojo;
-    class Compiler,Bytecode8,Bytecode21 comp;
-```
+- **Java 21 base (`java/src`)**: default build (`-Pjava21`, active by default) with
+  virtual threads, records, pattern matching and the full feature set.
+- **Java 17 overlay (`java/src-java17`)**: targeted replacements for virtual-thread
+  concurrency (`ThreadManager`) using bounded platform-thread pools. The
+  `source-overlay-plugin` copies the base sources to
+  `target/generated-sources/overlay` and applies the Java 17 overlay during
+  `generate-sources` for the `java17` profile.
+- **TUI sources (`java/src-tui`)**: shared by both profiles; `tui4j` is added as a
+  dependency and source root by the `java17`/`java21` profiles.
 
 ### Build Pipeline Flow
 
-1. **Java 21 Baseline (`java/src/`)**: The main codebase leverages modern Java 21 features (Virtual Threads, `Thread.ofVirtual()`, pattern matching, record types).
-2. **Java 8 Overlay (`java/src-java8/`)**: Contains targeted class replacements (such as `ThreadManager.java` utilizing standard `ThreadPoolExecutor` or replacing records with standard POJO classes).
-3. **Execution Phase**:
-   - `SourceOverlayMojo` executes during the `generate-sources` phase.
-   - When `-Pjava8` is active, it copies `java/src/` to `target/generated-sources/overlay`, then overlays `java/src-java17/` and `java/src-java8/` sequentially.
-   - The Maven compiler compiles from the generated overlay folder.
-4. **CI/CD Matrix Deployment**:
-   - Pushes to the `build` branch trigger `.github/workflows/build.yml`.
-   - Parallel matrix jobs build `-Pjava8` and `-Pjava21` artifacts.
-   - Automatic Git tags (`1.0.x-beta-jdk8` and `1.0.x-beta-jdk21`) are created and pushed to JitPack.
+1. `mvn -B clean verify` (default) compiles Java 21 sources, runs unit tests and ITs,
+   and checks coverage/checkstyle.
+2. `mvn -B clean verify -Pjava17` applies the Java 17 overlay, sets
+   `maven.compiler.release=17`, and runs the test suite on a JDK 17 runtime in CI.
+3. `mvn -B package` also builds the shaded executable
+   `target/gatebridge-core-1.4.9-release-edge.jar` (`Main-Class:
+   hexacloud.cli.EdgeMain`); `BenchMain`/`infra/benchmark` and `tui4j` are excluded from
+   the runnable artifact.
 
-### Bytecode Verification
-
-Bytecode compatibility can be verified directly using `javap`:
+### Java 17 Overlay Build
 
 ```bash
-# Verify Java 8 compilation produces Major Version 52
+mvn -B clean package -Pjava17 -DskipTests
 javap -v target/classes/hexacloud/core/utils/concurrent/ThreadManager.class | grep "major version"
-# Output: major version: 52
-
-# Verify Java 21 compilation produces Major Version 65
-javap -v target/classes/hexacloud/core/utils/concurrent/ThreadManager.class | grep "major version"
-# Output: major version: 65
+# major version: 61 (Java 17)
 ```
 
-For complete build pipeline documentation, refer to the [Multi-JDK Build Workflow Guide](build-workflow.md).
+The base Java 21 build reports major version 65. See
+[Build, CI and Release Workflow](build-workflow.md) for the GitHub Actions jobs
+(`ci.yml`, `release.yml`, `bench-image.yml`) and JitPack configuration.
 
 ---
 
@@ -828,7 +733,7 @@ Hardcoded numeric literals and literal string escape sequences are strictly proh
 
 1. **Virtual Thread Utility Usage**: Never invoke `new Thread(...)` or manual OS thread factories for background tasks. Always use `ThreadManager.startVirtual("WorkerName", runnable)`.
 2. **No Synchronized I/O Locks**: Never use `synchronized` keyword blocks around network I/O, socket reads/writes, or sleep operations to prevent carrier thread pinning. Use `ReentrantLock` or atomic primitives (`AtomicInteger`, `AtomicReference`).
-3. **Bounded Memory Allocation**: All byte buffers used for proxy streaming must use bounded pools (such as `ReverseProxyService.BUFFER_POOL` and `TcpProxyTransport.BUFFER_POOL`) to prevent Out-Of-Memory errors during high-throughput bursts.
+3. **Bounded Memory Allocation**: Long-lived proxy buffers must be bounded (for example the per-connection reusable buffers in `PooledHttpProxyClient` and the bounded `TcpProxyTransport.BUFFER_POOL`) to prevent Out-Of-Memory errors during high-throughput bursts.
 
 ### Clean Port Interface Decoupling
 
@@ -883,8 +788,16 @@ During stress testing, the benchmark runner monitors runtime SLAs and automatica
 
 Upon reaching a stopping threshold, the test halts immediately, records the last stable step as maximum throughput capacity, and formats a summary report.
 
-#### Fast-Path Bypass Enforcement
-To guarantee production realism, benchmark tests **enforce Fast-Path Bypass: DISABLED**. All generated traffic must flow through standard transport listeners, `HttpFilterChainImpl` security filters, route resolution (`PathResolver`), round-robin load balancer policies, and standard response writers. Benchmark results accurately reflect real-world end-to-end proxy performance.
+#### Benchmark harnesses and packaging
+
+- The **container harness** (`scripts/bench_docker.sh` + `docker-compose.bench.yml` +
+  `Dockerfile.bench` + `BenchMain`) is canonical for published performance numbers:
+  open-loop `wrk2`, isolated containers/cpusets, explicit profile, per-container CPU/RSS.
+- The **in-JVM benchmark runner** (`hexacloud.infra.benchmark`) remains available for
+  local/dev protocol checks (`scripts/benchmark.sh`) but is excluded from the library
+  and edge JARs. `BenchMain` is also excluded from those JARs.
+- The removed `fastPath` branch/flag was not reachable for `routeHost` routes; all
+  traffic now flows through the same routing, filter chain and proxy pipeline.
 
 ---
 
@@ -894,13 +807,13 @@ For specialized configuration guides, contract specifications, and component man
 
 - [Gateway Configuration & Usage Guide](gateway.md) — Configuring gateways, Ingress route rules, L7/L4 load balancing, and persistence.
 - [Concurrency & ThreadManager API](thread-manager.md) — Comprehensive guide to Loom virtual threading and scheduling.
-- [DevOps Terminal UI Guide](terminal-ui.md) — Navigation, shortcuts, JNI setup, and headless modes.
+- [DevOps Terminal UI Guide](terminal-ui.md) — Navigation, shortcuts, tui4j structure, and headless mode.
 - [Event-Driven TUI Architecture](event-driven-tui.md) — Deep dive into semaphore-driven rendering and event propagation.
 - [Custom Events API](events.md) — Typed event records, `@Subscribe` handlers, and global interceptors.
 - [Framework Extensibility & Filters](framework-extensibility.md) — Custom HTTP filter chain, `@Order`, and route controllers.
 - [Logging Subsystem & Adapters](logging.md) — Log redirection, TUI logging ring buffers, and custom adapters.
 - [Health Check API Contracts](ping-api-contract.md) — Telemetry formats and multi-protocol ping contracts.
-- [Multi-JDK Build Workflow](build-workflow.md) — Matrix builds, source overlay plugin, and JitPack release pipelines.
+- [Build, CI and Release Workflow](build-workflow.md) — Java 17/21 profiles, source overlay, GitHub Actions and JitPack.
 - [Showcase Examples](examples.md) — Practical bootstrap patterns and complete application samples.
 - [Contribution Guidelines](../CONTRIBUTING.md) — Code style, pull request guidelines, and workflow standards.
 - [Branching Strategy](../BRANCHING.md) — Branch naming, commit conventions, and release procedures.

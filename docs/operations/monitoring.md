@@ -1,86 +1,117 @@
 # Operations — Monitoring
 
-GateBridge exposes runtime telemetry through its built-in HTTP REST server, the push-based telemetry contract, the DevOps Terminal UI (TUI), and optional enterprise cloud telemetry exporters.
+GateBridge exposes local health, readiness, Prometheus metrics, a token-protected
+management API, the DevOps TUI and structured logs. The health/metrics surface is
+built into the open-source core; external Prometheus/Datadog/OpenTelemetry exporters
+are optional integrations.
 
-> **Enterprise extensions** — The Prometheus, Datadog, and OpenTelemetry exporters live in the private `gatebridge-enterprise` repository. They subscribe to the core `ClusterEventBusManager` to stream metrics and distributed traces. The open-source core does not ship a scraping endpoint out of the box; wire the exporters below to the `/v1/*` system API or to the event bus.
+## 1. Listeners and ports
 
----
+For a standalone gateway started with `GB_BASE_PORT` (default `4000`):
 
-## 1. Network ports & scrape targets
+| Listener | Port | Purpose |
+|---|---|---|
+| HTTP data plane | `GB_BASE_PORT + 1` (`4001`) | L7 reverse proxy, `/health`, `/ready` |
+| Management listener | `GB_ADMIN_PORT` (`9090`, `127.0.0.1` by default) | `/v1/*` API and `/metrics`; requires `GB_ADMIN_TOKEN` |
 
-GateBridge binds four transports on consecutive ports starting at `base_port` (configured via `GatewayBuilderPort.port()`):
+The management listener is disabled when no admin token is configured. Setting
+`GB_ADMIN_ENABLED=true` without a token fails startup with a configuration error; an
+`UndertowManagementTransport` constructed with an empty token rejects every request
+with `401`. All management requests must send one of:
 
-| Transport | Port | Purpose |
-|-----------|------|---------|
-| Telnet | `base_port` | Line-based commands, telemetry push (`TELEMETRY`) |
-| HTTP REST + L7 reverse proxy | `base_port + 1` | JSON system API, cluster metrics, proxy target |
-| WebSocket stream | `base_port + 2` | Real-time JSON event push (telemetry, node status) |
-| TCP proxy (L4) | `base_port + 3` | Raw TCP load-balanced tunneling |
+```text
+Authorization: Bearer <token>
+X-Admin-Token: <token>
+```
 
-**Reference:** `README.md` (§Multi-Protocol Gateway Transports), `docs/gateway.md`.
+Additional application transports configured through the fluent builder (Telnet,
+WebSocket stream, L4 TCP proxy) use the base port offsets: Telnet `base_port`,
+WebSocket `base_port + 2`, TCP proxy `base_port + 3`.
 
-## 2. System API endpoints (`/v1/*`)
+## 2. Health, readiness and metrics
 
-Internal management and telemetry endpoints are registered under the `/v1/` prefix:
+### Data listener (no token)
 
-- `GET /v1/clusters` — registered clusters and node lists
-- `GET /v1/ping` — active health-check status
-- `GET /v1/telemetry` — real-time node telemetry (CPU/RAM/latency)
+- `GET /health` → `200 application/json {"status":"UP"}` — process is serving requests.
+- `GET /ready` → `200 {"status":"READY"}` when the HTTP data listener is bound and
+  accepting traffic; `503 {"status":"NOT_READY"}` during startup/shutdown.
 
-Normalization strips the `/v1/` prefix before routing; these paths bypass auth when configured as public in `TokenAuthFilter`.
+The edge JAR probes these with:
 
-**Reference:** `docs/architecture.md` (System API Endpoints), `docs/gateway.md` (API Versioning & Auth Bypass).
+```bash
+java -jar gatebridge-core-1.4.9-release-edge.jar --health
+java -jar gatebridge-core-1.4.9-release-edge.jar --ready
+```
 
-## 3. Metrics exposed
+### Management listener (token required)
 
-The core collects operational counters through `MetricsCollector` (`java/src/hexacloud/infra/benchmark/MetricsCollector.java`), used by the benchmark clients (HTTP, WebSocket, Telnet, TCP):
+- `GET /metrics` → `200 text/plain; version=0.0.4` in Prometheus exposition format.
+- `/v1/*` cluster management API (JSON). Routes registered by `ClusterController`:
+  - `GET /v1/list_clusters` — list clusters
+  - `GET /v1/get_nodes` — nodes in a cluster (`?cluster=...`)
+  - `GET /v1/get_nodes_json` — JSON node list
+  - `GET /v1/telemetry` — node telemetry (CPU/RAM/latency)
+  - `POST /v1/register`, `POST /v1/deregister` — add/remove nodes
+  - `POST /v1/set_timeout`, `POST /v1/set_rate_limit`, `POST /v1/set_allowed_ips`
+  - `GET /v1/get_cluster_config`, `GET /v1/get_global_config`, `POST /v1/create_cluster`
+
+The `/v1/` prefix is normalized before route resolution. These routes are not
+public; the management transport enforces the admin token regardless of route.
+
+### Prometheus metrics exposed by the core
+
+`GatewayMetrics` renders the following families on `/metrics`:
 
 | Metric | Type | Meaning |
-|--------|------|---------|
-| `totalRequests` | counter | Total proxied/benchmarked requests |
-| `goodputRequests` | counter | Successful (2xx–3xx / success) requests |
-| `cap503Requests` | counter | 502/503 Bad Gateway responses from failed upstream |
-| `otherErrorRequests` | counter | Other failed requests |
-| `errorPercentage` | gauge | `errorRequests / totalRequests * 100` |
-| `goodputPercentage` | gauge | `goodputRequests / totalRequests * 100` |
-| `percentileLatency(p)` | gauge | Latency percentile over latency buckets (ms) |
-| `latencyBuckets[10002]` | histogram | Per-millisecond latency distribution |
+|---|---|---|
+| `gatebridge_ready` | gauge | `1` when the HTTP data listener is ready, `0` otherwise |
+| `gatebridge_http_requests_total` | counter | Requests received by the HTTP data listener |
+| `gatebridge_http_requests_active` | gauge | In-flight HTTP requests on the data listener |
+| `gatebridge_http_errors_total` | counter | HTTP requests that ended in an internal error |
 
-Node-level telemetry (latency, `X-Telemetry-CPU`, `X-Telemetry-RAM`) is updated passively by `ReverseProxyService` and actively via the push telemetry hook:
+## 3. Node telemetry
 
-- HTTP: `GET /clusters/<clusterName>/telemetry?host=<host>&port=<port>&cpu=<cpu>&ram=<ram>…`
-- Telnet: `TELEMETRY <host> <port> cpu=<cpu> ram=<ram> …`
+Passive telemetry is updated by `ReverseProxyService` from upstream response headers
+(`X-Telemetry-CPU` / `X-Node-CPU`, `X-Telemetry-RAM` / `X-Node-RAM`) and per-request
+latency. Push-based telemetry is accepted by the management/telemetry routes:
 
-**Reference:** `docs/gateway.md` (Push-Based Passive Telemetry, Layer 7/4 proxy), `java/src/hexacloud/infra/network/ReverseProxyService.java`.
+- HTTP: `GET /v1/telemetry?host=<host>&port=<port>&cpu=<cpu>&ram=<ram>...`
+- Telnet: `TELEMETRY <host> <port> cpu=<cpu> ram=<ram> ...`
+
+Health-check pings support HTTP, TCP, WebSocket, UDP (request/response payload) and
+gRPC (`grpc.health.v1.Health/Check`). WS pings mark a node online on a successful
+WebSocket handshake; telemetry is collected separately/optionally.
 
 ## 4. Collection intervals
 
 | Source | Interval | Config |
-|--------|----------|--------|
+|---|---|---|
 | Ping scheduler health checks | `DEFAULT_PING_INTERVAL_SECONDS = 5s` | `ClusterConfig` / `ThreadPingScheduler.setInterval()` |
-| TUI dashboard refresh | periodic UI redraw | `TerminalUI` / `TuiEventLoop` |
-| Benchmark metrics | per-request | `MetricsCollector.recordRequest(...)` |
+| Metrics sampler (load tests) | per request | `MetricsCollector` (benchmark module only) |
+| TUI refresh | periodic UI redraw | `TerminalUI` / `TuiEventLoop` |
 
-**Reference:** `java/src/hexacloud/core/config/ClusterConfig.java`, `java/src/hexacloud/infra/network/ThreadPingScheduler.java`.
+The in-JVM `MetricsCollector` lives in `hexacloud/infra/benchmark` and is used by the
+benchmark clients; it is not included in the runtime JARs. Production scrapes should
+use `/metrics` or subscribe to the event bus.
 
-## 5. Integration with Prometheus / Datadog / OpenTelemetry
+## 5. Event bus and external exporters
 
-These are **enterprise extensions** (`gatebridge-enterprise`, not in this repo):
+Prometheus, Datadog and OpenTelemetry exporters are **optional integrations** (the
+private `gatebridge-enterprise` repository is one example). They subscribe to
+`ClusterEventBusManager` and consume `ClusterEvent` records (`NodeStatusChanged`,
+`NodeTelemetryUpdated`, `NodeEventSubmitted`). The OSS core already ships a local
+Prometheus endpoint on `/metrics`; no external agent is required for basic monitoring.
 
-- **Prometheus** — scrape the metrics endpoint exposed by the exporter; map GateBridge counters (`totalRequests`, `errorPercentage`, `percentileLatency`) to Prometheus gauges/counters.
-- **Datadog** — stream metrics and logs through the Datadog exporter/logging integration (SLF4J → Log4j2 → Datadog/Kibana).
-- **OpenTelemetry** — distributed traces and request correlation via `X-Forwarded-*` headers; export traces and node telemetry to your OTel collector.
+## 6. Local visibility with the TUI and logs
 
-All exporters connect to the core `ClusterEventBusManager` (`hexacloud.core.cluster.event.ClusterEventBusManager`) and consume `ClusterEvent` records (`NodeStatusChanged`, `NodeTelemetryUpdated`, `NodeEventSubmitted`).
+- The DevOps TUI (`java/src-tui`, optional, not started by `EdgeMain`) shows system
+  load, thread breakdown, cluster/node status, and recent events/logs.
+- The JVM thread footprint depends on Undertow worker/IO threads, the active
+  transports, ping scheduler and virtual-thread carrier pool; do not treat a fixed
+  number as a guarantee. Use your OS/JVM tooling (`jcmd Thread.print`, `ps -L`,
+  `/proc/<pid>/status`) for actual counts.
+- `DebugUtils` emits structured log lines (`DEBUG`/`INFO`/`WARN`/`ERROR`) visible in
+  the TUI log panel and on the console/log adapter.
 
-**Reference:** `docs/architecture.md` (Cloud Telemetry Exporters), `docs/logging.md` (Log4j2 → Kibana / Datadog).
-
-## 6. Local visibility without enterprise exporters
-
-Use the DevOps TUI (`java/src/hexacloud/core/tui/`) as the on-prem dashboard:
-
-- `TerminalUiFactory.createTui(...).start()` — opens the dashboard showing system load, OS thread breakdown, cluster/node status, and recent logs.
-- Exactly **9 OS threads** are shown at runtime (6 base JVM threads + 3 virtual-thread carrier threads: `ForkJoinPool-1-worker-X`, `ForkJoinPool-1-delayScheduler`, `VirtualThread-unblocker`).
-- `DebugUtils` emits structured log lines (`DEBUG`/`INFO`/`WARN`/`ERROR`) visible in the TUI log panel and via SLF4J.
-
-**Reference:** `docs/thread-manager.md`, `docs/terminal-ui.md`, `docs/logging.md`.
+**Reference:** `docs/gateway.md`, `docs/thread-manager.md`, `docs/logging.md`,
+`docs/security.md`.

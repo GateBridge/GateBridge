@@ -117,12 +117,16 @@ public class CustomLoggingFilter implements HttpFilter {
 
 ### 🚦 Built-in Native Filters
 
-GateBridge ships with three pre-configured built-in filters executing at the front of the pipeline:
+GateBridge ships with these built-in filters; cluster-scoped filters are added only when
+the cluster configures the corresponding policy, and custom filters run after the built-ins
+(`@Order` defaults to `100`):
 
 | Filter | Order | Role | Failure Status |
 |--------|-------|------|----------------|
+| `CorsFilter` | `@Order(0)` | Adds CORS headers and answers `OPTIONS` preflight with `204` | — |
 | `IpRestrictionFilter` | `@Order(10)` | Restricts access to white-listed IP addresses | `403 Forbidden` |
 | `RateLimitFilter` | `@Order(20)` | Checks rate-limiting per client IP address | `429 Too Many Requests` |
+| `ExternalAuthFilter` | `@Order(20)` | Delegates auth to an external HTTP service when configured with `authService(...)` | `401 Unauthorized` / `502 Bad Gateway` |
 | `TokenAuthFilter` | `@Order(30)` | Validates the cluster token (`X-Cluster-Token` or query param) | `401 Unauthorized` |
 
 ### 🛠️ Programmatic Filter Registration

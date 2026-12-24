@@ -65,7 +65,7 @@ public void onNodeRegistered(NodeRegistered event) {
 Service nodes can also submit custom named events through the telemetry endpoint by sending the optional `event` parameter:
 
 ```text
-/clusters/my-cluster/telemetry?host=localhost&port=3004&event=cache.warmed&protocol=grpc&format=json&detail=products
+/v1/telemetry?host=localhost&port=3004&event=cache.warmed&protocol=grpc&format=json&detail=products
 ```
 
 This dispatches `ClusterEvent.NodeEventSubmitted`, which can be handled like any other framework event:

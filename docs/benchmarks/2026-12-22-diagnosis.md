@@ -1,5 +1,10 @@
 # Diagnosis — what the 2026-12-22 benchmark really says
 
+> **Historical document.** This diagnosis describes the JDK `HttpClient` upstream
+> path and the design at commit `fc10134`. The follow-up fix (pooled raw-socket
+> upstream client, request watchdog removal and dead-code/engine cleanup) and its
+> measurements are in [2026-12-23-pooled-client.md](2026-12-23-pooled-client.md).
+
 Follow-up to the [reference benchmark](2026-12-22-1gb-balanced.md). The official run
 answered "does it sustain the target?"; this document answers "is that good, compared
 with what, and why is it not better?".

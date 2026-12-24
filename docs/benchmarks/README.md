@@ -4,8 +4,9 @@ Performance evidence for GateBridge, with the methodology and raw data needed to
 
 | Run | Date | Profile | Heap | Peak sustained | Report |
 |---|---|---|---|---|---|
-| Reference — `BALANCED_1GB` | 2026-12-22 | `BALANCED_1GB` | `-Xms256m -Xmx512m` | **29,840 RPS** @ 30k offered, 0 errors, p99 17.3 ms | [2026-12-22-1gb-balanced.md](2026-12-22-1gb-balanced.md) |
-| Diagnosis & comparison | 2026-12-22 | `BALANCED_1GB` vs Spring Cloud Gateway vs nginx | `-Xms256m -Xmx512m` | ~41k RPS ceiling on 3 P-cores; mid-pack vs SCG, 3.6× below nginx | [2026-12-22-diagnosis.md](2026-12-22-diagnosis.md) |
+| Pooled upstream client | 2026-12-23 | `BALANCED_1GB` | `-Xms256m -Xmx512m` | **29,527 RPS** @ 30k offered, 0 errors, p99 **10.5 ms**, 2.65 cores; 40k @ p99 13.9 ms | [2026-12-23-pooled-client.md](2026-12-23-pooled-client.md) |
+| Reference — `BALANCED_1GB` (historical) | 2026-12-22 | `BALANCED_1GB` | `-Xms256m -Xmx512m` | 29,840 RPS @ 30k offered, 0 errors, p99 17.3 ms | [2026-12-22-1gb-balanced.md](2026-12-22-1gb-balanced.md) |
+| Diagnosis & comparison (historical) | 2026-12-22 | `BALANCED_1GB` vs Spring Cloud Gateway vs nginx | `-Xms256m -Xmx512m` | ~41k RPS ceiling on 3 P-cores; mid-pack vs SCG, 3.6× below nginx | [2026-12-22-diagnosis.md](2026-12-22-diagnosis.md) |
 
 ## How a run is produced
 
@@ -18,8 +19,8 @@ The harness lives in [`scripts/bench_docker.sh`](../../scripts/bench_docker.sh) 
   container, memory limit and CPU set. The load generator never shares a cgroup with
   the system under test, and CPU/RSS are reported per container.
 - **Explicit profile** — `GB_PROFILE` selects the `PerformanceProfile`
-  (`STANDARD`, `BALANCED_1GB`, `RESILIENT`, `MAX_PERFORMANCE`); `GB_CAP`/`GB_FASTPATH`
-  override individual knobs only when set.
+  (`STANDARD`, `BALANCED_1GB`, `RESILIENT`, `MAX_PERFORMANCE`); `GB_CAP` overrides the
+  active-request cap only when set.
 - **Interleaved baseline** — every repetition runs `direct` (upstream only) and
   `gateway` back to back, alternating which goes first, so drift affects both equally.
 - **Telemetry** — 5 s `docker stats` sampler, `VmHWM`/`VmRSS`, cgroup `memory.peak`,

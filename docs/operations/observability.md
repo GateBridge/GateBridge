@@ -29,7 +29,7 @@ GateBridge produces traceable events through the core event bus; trace export is
 
 ## 2. Request correlation via X-Forwarded-*
 
-`ReverseProxyService` (`java/src/hexacloud/infra/network/ReverseProxyService.java`) auto-injects traceability headers on every proxied request:
+`ReverseProxyService` (`java/src/hexacloud/infra/server/ReverseProxyService.java`) auto-injects traceability headers on every proxied request:
 
 | Header | Meaning |
 |--------|---------|
@@ -37,7 +37,7 @@ GateBridge produces traceable events through the core event bus; trace export is
 | `X-Forwarded-Proto` | Scheme of the client connection (`http`) |
 | `X-Forwarded-Host` | Original target Host header |
 
-Header normalization is centralized in `HttpHeaderUtils` (`java/src/hexacloud/core/utils/network/HttpHeaderUtils.java`), which reads existing values and rebuilds them on the outgoing request.
+Header normalization is handled inside `ReverseProxyService` (`appendHeader`) and `PooledHttpProxyClient`, which filters hop-by-hop headers and rebuilds `Connection`/`Content-Length` framing for the upstream request.
 
 Passive telemetry headers returned by backend nodes are also harvested to update node state:
 
@@ -50,42 +50,41 @@ Passive telemetry headers returned by backend nodes are also harvested to update
 1. Ingest access logs from the gateway (`base_port + 1`) and backend nodes.
 2. Join on `X-Forwarded-For` (client IP) + `X-Forwarded-Host` + timestamp.
 3. Extend the trace ID into the OpenTelemetry span context so a single client request can be followed from gateway ingress through L7/L4 proxy to the backend node and back.
-4. Filter on `502 Bad Gateway` + `cap503Requests` spikes to isolate failing upstream hops.
+4. Filter on `502 Bad Gateway` responses and `gatebridge_http_errors_total` spikes to isolate failing upstream hops.
 
-**Reference:** `docs/gateway.md` (Traceability Headers), `java/src/hexacloud/infra/server/ReverseProxyService.java`, `java/src/hexacloud/core/utils/network/HttpHeaderUtils.java`.
+**Reference:** `docs/gateway.md` (Traceability Headers), `java/src/hexacloud/infra/server/ReverseProxyService.java`, `java/src/hexacloud/core/utils/network/PooledHttpProxyClient.java`.
 
 ---
 
-## 3. Thread metrics (9 fixed threads)
+## 3. Threads
 
-GateBridge runs on a fixed OS-thread footprint — spawning virtual workers via `ThreadManager.startVirtual()` does **not** increase the OS thread count.
-
-| Count | Component |
-|-------|-----------|
-| 6 | Base JVM threads |
-| 3 | Virtual-thread carrier threads managed by the ForkJoinPool |
-
-The 3 carrier threads:
-
-| Thread | Role |
-|--------|------|
-| `ForkJoinPool-1-worker-X` | Physical carrier running virtual thread code |
-| `ForkJoinPool-1-delayScheduler` | Delayed tasks (`Thread.sleep()`) without locking platform threads |
-| `VirtualThread-unblocker` | Wakes virtual threads parked on blocking socket E/S |
+GateBridge has **no fixed OS-thread count**. The thread footprint depends on the JVM,
+GC, Undertow IO/worker threads (derived from available processors and cpuset), enabled
+transports, the ping scheduler and the virtual-thread carrier pool on Java 21. On the
+Java 17 overlay, `newVirtualThreadPool()` is a bounded platform-thread pool (see
+`docs/thread-manager.md`).
 
 ### Ping scheduler threads
-`ThreadPingScheduler` uses `ThreadManager.newScheduledThreadPool(ClusterConfig.SCHEDULER_THREAD_POOL_SIZE, "ping-scheduler-")` where `SCHEDULER_THREAD_POOL_SIZE = 1`. The single scheduler thread runs all node health checks at the configured interval (`DEFAULT_PING_INTERVAL_SECONDS = 5s`).
+`ThreadPingScheduler` uses
+`ThreadManager.newScheduledThreadPool(ClusterConfig.SCHEDULER_THREAD_POOL_SIZE, "ping-scheduler-")`
+where `SCHEDULER_THREAD_POOL_SIZE = 1`. The single scheduler task runs all node health
+checks at the configured interval (`DEFAULT_PING_INTERVAL_SECONDS = 5s`).
 
 ### Monitoring thread count
-- Check OS thread count via the DevOps TUI panel or standard OS monitor tools — expect exactly **9 threads**.
-- A deviation (e.g. scheduler thread missing, new platform threads pinned) signals a thread leak or that `stopPingScheduler()` was called without restart.
-- TUI rendering is single-threaded through `TuiEventLoop`; background threads (ping scheduler, network listeners) write to immutable `NodeView` snapshots to avoid race conditions during draws.
+- Check OS thread count with `jcmd <pid> Thread.print`, `ps -L` or
+  `/proc/<pid>/status`; compare against the expected Undertow/executor configuration.
+- A growing count over time with flat load signals a thread leak; a missing
+  `ping-scheduler-` thread means `stopPingScheduler()` was called or the scheduler
+  failed.
+- TUI rendering is single-threaded through tui4j; background threads (ping scheduler,
+  network listeners) publish immutable `NodeView` snapshots so draws do not race.
 
 ### Alerts
-- `OSThreadCount != 9` — critical: thread pool or carrier pool degraded.
-- No ping events for `2 × interval` — scheduler thread stuck or stopped.
+- Thread count grows monotonically with flat traffic — investigate leaks.
+- No ping events for `2 × interval` — scheduler stopped or stuck.
+- `/ready` returns 503 or `gatebridge_ready 0` — data listener not ready.
 
-**Reference:** `docs/thread-manager.md`, `java/src/hexacloud/core/utils/ThreadManager.java`, `java/src/hexacloud/infra/network/ThreadPingScheduler.java`, `java/src/hexacloud/core/config/ClusterConfig.java`, `java/src/hexacloud/core/tui/TuiEventLoop.java`.
+**Reference:** `docs/thread-manager.md`, `java/src/hexacloud/core/utils/concurrent/ThreadManager.java`, `java/src/hexacloud/infra/network/ThreadPingScheduler.java`, `java/src/hexacloud/core/config/ClusterConfig.java`, `java/src-tui/hexacloud/core/tui/TerminalUI.java`.
 
 ---
 
@@ -93,8 +92,8 @@ The 3 carrier threads:
 
 | Concern | Where to look | Key file |
 |---------|---------------|----------|
-| Exported metrics | `/v1/*`, enterprise exporters | `java/src/hexacloud/infra/benchmark/MetricsCollector.java` |
-| Request correlation | `X-Forwarded-For/Host/Proto`, `X-Telemetry-CPU/RAM` | `ReverseProxyService.java`, `HttpHeaderUtils.java` |
+| Exported metrics | `/metrics` (admin token), `/v1/*`, enterprise exporters | `GatewayMetrics.java`, `UndertowManagementTransport.java` |
+| Request correlation | `X-Forwarded-For/Host/Proto`, `X-Telemetry-CPU/RAM` | `ReverseProxyService.java`, `PooledHttpProxyClient.java` |
 | Traces | `ClusterEventBusManager` events → OTel exporter | `ClusterEventBusManager.java` |
-| Thread count | TUI / OS monitor (expect 9) | `ThreadManager.java`, `ThreadPingScheduler.java` |
+| Thread count | JVM/OS monitor (no fixed number) | `ThreadManager.java`, `ThreadPingScheduler.java` |
 | Alert thresholds | `failureThreshold=3`, `recoveryThreshold=2`, interval `5s` | `ClusterConfig.java`, `ThreadPingScheduler.java` |

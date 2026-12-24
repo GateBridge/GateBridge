@@ -1,6 +1,6 @@
 # Logging System
 
-GateBridge provides a modular, production-grade logging architecture designed for both local developer debugging (via the Terminal UI dashboard) and enterprise cloud tracking (via standard logger integrations).
+GateBridge logs through SLF4J (`DebugUtils` in `java/src/hexacloud/core/utils/common/DebugUtils.java`) and optionally mirrors log lines into the TUI log panel. Log binding/rotation/export are provided by the SLF4J implementation on the classpath.
 
 ---
 
@@ -87,7 +87,7 @@ Create a file named `log4j2.xml` under your project's resources directory (`src/
 
     <Loggers>
         <!-- Route all internal GateBridge logs to Console and File -->
-        <Logger name="hexacloud.core.utils.DebugUtils" level="info" additivity="false">
+        <Logger name="hexacloud.core.utils.common.DebugUtils" level="info" additivity="false">
             <AppenderRef ref="Console"/>
             <AppenderRef ref="FileAppender"/>
         </Logger>
@@ -104,7 +104,7 @@ Create a file named `log4j2.xml` under your project's resources directory (`src/
 
 ## 4. TUI Interception & Redirection
 
-When the **DevOps Dashboard TUI** is active (`setTuiModeActive(true)`), GateBridge automatically redirects `System.out` and `System.err` streams to a memory buffer so they do not print raw text and mess up the terminal screen alignment. 
+When the **DevOps Dashboard TUI** is active (`setTuiModeActive(true)`), GateBridge redirects `System.out` and `System.err` to capturing streams so raw text does not corrupt the terminal screen; in TUI mode the SLF4J console output is suppressed and log entries are kept in the in-memory ring buffer (last 1000 entries) for the dashboard.
 
 *   **Redirection to TUI Logs Box:** The TUI parses intercepted logs and displays them inside the `RECENT SYSTEM LOGS` panel in real-time.
 *   **LogListener Callback:** Whenever a log is recorded, a callback notifies the Terminal UI to trigger a low-latency redraw of the dashboard.

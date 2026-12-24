@@ -1,7 +1,5 @@
 # GateBridge
 
-[![Java 8](https://img.shields.io/badge/Java-8-orange.svg)](https://openjdk.org/)
-[![Java 11](https://img.shields.io/badge/Java-11-orange.svg)](https://openjdk.org/projects/jdk/11/)
 [![Java 17](https://img.shields.io/badge/Java-17-orange.svg)](https://openjdk.org/projects/jdk/17/)
 [![Java 21](https://img.shields.io/badge/Java-21-orange.svg)](https://openjdk.org/projects/jdk/21/)
 [![Build Status](https://img.shields.io/badge/Build-Maven-blue.svg)](https://maven.apache.org/)
@@ -9,7 +7,7 @@
 
 **A Java gateway for routing traffic to cluster servers and monitoring their health.**
 
-GateBridge sits between clients and the servers running your application. It can forward HTTP requests and TCP connections to available servers, check whether those servers are healthy, and show their status and telemetry in a terminal dashboard. You configure it in Java and can embed it in a Java application or run it as a standalone service.
+GateBridge sits between clients and the servers running your application. It forwards HTTP requests and TCP connections to available servers, checks whether those servers are healthy, and can show their status and telemetry in a terminal dashboard. You can embed it in a Java application or run it as a standalone service (`gatebridge-core-<version>-edge.jar`). Java 17 and Java 21 are supported; the default build targets Java 21 (virtual threads) and the Java 21/17 profiles are built through a source overlay.
 
 Use GateBridge when you want one place to direct traffic across several Java-compatible backend services and see which servers are available. The sections below explain its transports, routing, monitoring, and extension points.
 
@@ -17,7 +15,7 @@ Use GateBridge when you want one place to direct traffic across several Java-com
 
 ## 🚀 Key Framework Services & Capabilities
 
-GateBridge offers a complete suite of modular internal services designed to run on resource-constrained environments (like 1GB RAM vCPUs):
+GateBridge offers a complete suite of modular internal services designed to run on resource-constrained environments:
 
 ### 1. Multi-Protocol Gateway Transports (`ServerManager`)
 The framework can run four independent network services concurrently on a single base port:
@@ -87,14 +85,12 @@ graph TD
     Client([Client Request]) -->|HTTP request to L7 endpoint| UT[Undertow Server]
     
     subgraph Engine [Gateway Request Processor]
-        UT -->|Check Cache| FastPath{Direct Route & No Filters?}
-        FastPath -->|Yes| Direct[Zero-Allocation Fast-Path Handler]
-        FastPath -->|No| Worker[Dispatch to Virtual Thread / Worker]
+        UT --> Worker[Dispatch to Worker / Virtual Thread]
         
         Worker -->|Apply Filter Chain| FC[Chain: IP -> Rate-Limit -> Token Auth]
         FC -->|Resolve Cluster| RR{Round Robin Active Node Selection}
         
-        RR -->|L7 Stream Proxying| Fwd[Forward Body via InputStream / OutStream]
+        RR -->|L7 Stream Proxying| Fwd[Forward via Pooled Upstream Socket]
     end
 
     subgraph NodeGroup [Target Node]
@@ -113,7 +109,7 @@ graph TD
 
     %% Apply Styles
     class Client client;
-    class UT,FastPath,Direct,Worker,FC,RR,Fwd,Telemetry step;
+    class UT,Worker,FC,RR,Fwd,Telemetry step;
     class Node node;
     class Engine cluster;
     class NodeGroup cluster;
@@ -124,13 +120,14 @@ graph TD
 
 The TCP Proxy (on `base_port + 3`) performs raw layer 4 connection load-balancing, forwarding TCP streams bidirectionally using virtual threads. It supports robust TCP half-close sequences via output shutdown, preserving active connections while recovering immediately on EOF or socket errors.
 
-### 4. Virtual Thread Concurrency Engine (`ThreadManager`)
+### 4. Concurrency (`ThreadManager`)
 
-GateBridge leverages **Java 21 Virtual Threads (Loom)** for lightweight asynchronous execution:
-
-* **Zero OS Thread Spawning:** Spawns virtual threads inside JVM Heap memory instead of heavy OS kernel threads.
-* **Fixed Thread Footprint:** The entire JVM stays constrained to exactly **9 platform OS threads** (6 base JVM threads + 3 carrier threads), regardless of how many concurrent WebSocket clients connect or pings are scheduled.
-* **Virtual Schedulers:** Scheduled tasks (like health pings) run on virtual thread executors, yielding the physical CPU core when sleeping (`0% CPU idle footprint`).
+On the default Java 21 build, GateBridge uses **Virtual Threads (Loom)** for blocking
+I/O and scheduled tasks (`ThreadManager`). The Java 17 overlay substitutes bounded
+platform-thread pools. There is **no fixed OS thread count**: the JVM, GC, Undertow
+IO/worker threads, enabled transports, ping scheduler and carrier pool all contribute.
+See [Concurrency & ThreadManager](docs/thread-manager.md) and
+[Monitoring](docs/operations/monitoring.md).
 
 ### 5. Customizable Route Controllers & Routing Resolution Flow
 
@@ -376,7 +373,7 @@ sequenceDiagram
 
 ### 11. Asynchronous Health Ping Scheduler
 
-* Decoupled, multi-threaded node monitoring via customizable HTTP/TCP health checks.
+* Decoupled node monitoring via real health checks for HTTP, TCP, WebSocket (handshake), UDP (request/response) and gRPC (`grpc.health.v1.Health/Check`).
 * Supports custom ping paths, custom headers, and external/internal node flags.
 * Dispatches lifecycle event bus triggers immediately on node status transitions.
 
@@ -431,79 +428,79 @@ sequenceDiagram
 
 ```
 
-### 13. Compile-Time Source Overlay Build Flow
+### 13. Source Overlay Build (Java 17 / Java 21)
 
-The custom **Source Overlay Maven Plugin** implements **Cascading Version Inheritance** during the `generate-sources` phase. It merges Java 8, 17, and 21 codebase overlays deterministically so that the Maven compiler only needs to run a single compilation pass.
-
-```mermaid
-graph TD
-    %% Nodes and Connections
-    Start([mvn clean compile]) -->|Trigger generate-sources| SOP[source-overlay-plugin]
-    
-    subgraph InputDirs [Source Directories]
-        J21[src/main/java - Java 21 Base]
-        J17[src-java17/ - Java 17 Overlay]
-        J8[src-java8/ - Java 8 Overlay]
-    end
-
-    subgraph Process [Source Overlay Engine]
-        SOP -->|1. Detect Target JDK| Target{maven.compiler.release}
-        Target -->|If JDK = 8| Gen8[Prepare Cascade: 21 -> 17 -> 8]
-        Target -->|If JDK = 21| Gen21[Prepare Pure 21 Source]
-        
-        Gen8 -->|Copy 100% Base Code| TDir[(target/generated-sources/overlay)]
-        Gen8 -->|Apply J17 Overrides| TDir
-        Gen8 -->|Apply J8 Overrides| TDir
-        
-        Gen21 -->|Direct Copy| TDir
-    end
-    
-    TDir -->|Single Compiler Pass| MCP[maven-compiler-plugin]
-    MCP -->|Compile and Pack| JAR([project.jar])
-
-    %% Styles
-    classDef cluster fill:#1e1e2e,stroke:#cdd6f4,stroke-width:2px,color:#cdd6f4;
-    classDef tool fill:#313244,stroke:#f5c2e7,stroke-width:2px,color:#cdd6f4;
-    classDef input fill:#45475a,stroke:#89b4fa,stroke-width:1px,color:#cdd6f4;
-    classDef output fill:#313244,stroke:#a6e3a1,stroke-width:2px,color:#cdd6f4;
-
-    %% Apply Styles
-    class Start,JAR output;
-    class J21,J17,J8 input;
-    class SOP,Target,Gen8,Gen21,TDir,MCP tool;
-    class InputDirs,Process cluster;
-
-```
+The `source-overlay-plugin` merges the Java 21 base sources with the Java 17
+compatibility overlay during `generate-sources` for the `-Pjava17` profile. The default
+`-Pjava21` profile compiles `java/src` directly. Java 8 support was removed; the minimum
+runtime is Java 17. See [Build Workflow](docs/build-workflow.md).
 
 ### 14. DevOps Terminal UI Dashboard (TUI)
 
-An interactive command center for cluster operations:
+Optional operator dashboard built on `tui4j` (`java/src-tui`; excluded from the
+headless `-edge.jar`):
 
-* **Live Metrics:** Real-time system resources monitor (RAM Allocation/Usage, CPU, and Thread breakdown).
-* **Explicit Thread Classification:** Displays exactly how many OS threads belong to the application logic versus internal JVM daemon services (e.g. `OS Threads: 9 (App: 1)`).
-* **Recent Events Feed:** Renders dispatched system and custom events dynamically with live relative time tracking (e.g. `[2s] NodeReg: localhost:3001`).
-* **Log Redirection:** Redirects global `System.out` and `System.err` prints into the TUI logs panel to prevent terminal window corruption.
-* **On-Demand Toggle Mode (`startToggleMode`):** Detach the dashboard anytime (resuming standard console stdout log outputs) and reattach dynamically by pressing `ENTER`.
+* **Live Metrics:** system resources monitor (RAM, CPU, and observed thread counts).
+* **Thread Classification:** shows application vs daemon OS threads at a point in time;
+  the thread count is not fixed and grows with Undertow/executor configuration.
+* **Recent Events Feed:** dispatched system and custom events with relative timestamps.
+* **Log Redirection:** optionally redirects `System.out`/`System.err` into the TUI log panel.
+* **Toggle Mode:** detach/reattach the dashboard while the gateway keeps running.
+
+See [Terminal UI Guide](docs/terminal-ui.md) and [Event-Driven TUI](docs/event-driven-tui.md).
 
 ---
 
 ## 📦 Project Structure
 
-* `java/src/hexacloud/application/Main.java` — Reference showcase application demonstrating programmatic bootstrapping, custom routes, filters, and custom event listeners with interactive toggle TUI mode.
-* `java/src/hexacloud/application/BenchMain.java` — Unified headless benchmark application supporting both gateway and upstream roles for containerized performance testing.
-* `java/src/hexacloud/core/ports/` — Declares clean segregation boundaries: `GatewayBuilderPort` (configuration) and `RunningGatewayPort` (runtime control).
-* `java/src/hexacloud/core/tui/` — Subsystem for rendering, key handling, and input scanner loops.
-* `java/src/hexacloud/core/utils/concurrent/ThreadManager.java` — Core virtual thread wrapper class.
+* `java/src/hexacloud/cli/EdgeMain.java` — Headless production entrypoint (env `GB_*` config, `--health`/`--ready`/`--help`) packed into `gatebridge-core-<version>-edge.jar`.
+* `java/src/hexacloud/application/Main.java` — Showcase application with the optional TUI (token from `GATEBRIDGE_TUI_TOKEN`).
+* `java/src/hexacloud/application/BenchMain.java` — Benchmark-only gateway/upstream role for the container harness; excluded from runtime JARs.
+* `java/src/hexacloud/core/ports/` — Ports/adapters boundaries (`GatewayBuilderPort`, `RunningGatewayPort`, ...).
+* `java/src-tui/hexacloud/core/tui/` — Optional tui4j dashboard (shared by Java 17/21 builds).
+* `java/src/hexacloud/core/utils/concurrent/ThreadManager.java` — Virtual-thread utility (bounded platform-thread fallback in `java/src-java17`).
 
 ---
 
 ## 🚀 Quickstart
 
-Compile and start the DevOps interactive terminal console:
+### Standalone edge gateway (recommended for deployment)
+
+```bash
+mvn -DskipTests package
+GB_BASE_PORT=4000 \
+GB_UPSTREAMS=127.0.0.1:3001 \
+GB_PROFILE=BALANCED_1GB \
+java -Xms256m -Xmx512m -jar target/gatebridge-core-1.4.9-release-edge.jar
+```
+
+Start an upstream on port `3001` (for example `python3 -m http.server 3001` or your
+service), then probe and proxy:
+
+```bash
+curl -fsS http://127.0.0.1:4001/health
+curl -fsS http://127.0.0.1:4001/ready
+curl -fsS http://127.0.0.1:4001/proxy/hello
+```
+
+Configuration is through `GB_*` environment variables (see
+[docs/deployment.md](docs/deployment.md)). To enable the token-protected management
+listener (`/v1/*`, `/metrics`), set `GB_ADMIN_TOKEN` (and optionally
+`GB_ADMIN_HOST`/`GB_ADMIN_PORT`).
+
+### DevOps TUI showcase
+
+Compile and start the interactive terminal console (development showcase):
 
 ```bash
 ./show_case/run.sh
 ```
+
+### Benchmarks
+
+Published open-loop container measurements and methodology:
+[Benchmarks](docs/benchmarks/README.md). The canonical harness is
+`scripts/bench_docker.sh` (`wrk2`, isolated containers, explicit `GB_PROFILE`).
 
 ---
 
@@ -512,12 +509,15 @@ Compile and start the DevOps interactive terminal console:
 Review the detailed module guides:
 
 *   [Overview](docs/index.md#overview)
+*   [Deployment Guide](docs/deployment.md)
 *   [Gateway & Node Configurations](docs/gateway.md)
 *   [Terminal UI Dashboard Guides](docs/terminal-ui.md)
 *   [Concurrency & ThreadManager API](docs/thread-manager.md)
 *   [Custom Events API](docs/events.md)
 *   [Framework Extensibility Guide](docs/framework-extensibility.md)
 *   [Examples & Client Showcase](docs/examples.md)
+*   [Operations: Monitoring](docs/operations/monitoring.md) and [Observability](docs/operations/observability.md)
+*   [Build, CI & Release](docs/build-workflow.md)
 *   [Benchmarks & Reference Run](docs/benchmarks/README.md)
 
 ---

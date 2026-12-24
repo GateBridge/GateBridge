@@ -1,85 +1,58 @@
 # Concurrency & ThreadManager API
 
-The `ThreadManager` is the GateBridge framework's concurrency utility class, located in `java/src/hexacloud/core/utils/ThreadManager.java`. 
+`ThreadManager` (`java/src/hexacloud/core/utils/concurrent/ThreadManager.java`) is the
+small concurrency utility used by GateBridge. On Java 21 it maps directly to virtual
+threads (Project Loom); the Java 17 overlay
+(`java/src-java17/hexacloud/core/utils/concurrent/ThreadManager.java`) provides a
+bounded platform-thread pool fallback because virtual threads do not exist on JDK 17.
 
-It abstracts Java 21 Virtual Threads and Scheduled Executors to provide a lightweight, non-blocking runtime suitable for resource-constrained environments (like 1GB RAM vCPUs).
+## Java 21 (default build)
 
----
+- `newVirtualThreadPool()` → `Executors.newVirtualThreadPerTaskExecutor()`
+- `startVirtual(task)` / `startVirtual(name, task)` → `Thread.ofVirtual().start(...)`
+- `virtualThreadFactory(prefix)` → named virtual thread factory
+- `newScheduledThreadPool(corePoolSize, prefix)` → `ScheduledExecutorService` whose
+  tasks run on virtual threads (a sleeping task does not pin a platform thread)
+- `spinWait()` → `Thread.onSpinWait()`
 
-## 🚀 Core Philosophy: Virtual Threads over Platform Threads
+## Java 17 overlay
 
-Traditional Java applications allocate one Operating System (OS) platform thread per task. Since OS threads are expensive (consuming ~1MB of memory each for stack size and requiring context-switching overhead), scaling to thousands of concurrent pings or client connections consumes substantial system resources.
+`newVirtualThreadPool()` returns a bounded `ThreadPoolExecutor` with
+`max(4, min(256, availableProcessors * 2))` daemon platform threads, an unbounded
+queue and `CallerRunsPolicy`. `startVirtual(...)` creates daemon platform threads.
+Scheduled pools use platform daemon threads. The overlay exists so the library can be
+embedded on JDK 17 without virtual-thread APIs; it does not have Loom's scalability.
 
-GateBridge utilizes **Virtual Threads (Project Loom)**, which:
-*   Are managed by the Java Virtual Machine (JVM) in Heap memory instead of the OS kernel.
-*   Are extremely lightweight (~a few kilobytes of memory) and can scale to millions of instances.
-*   Automatically yield execution (park) when performing blocking operations (e.g. `Thread.sleep` or socket E/S), allowing the underlying physical carrier thread to run other tasks.
+## Thread footprint is not a fixed number
 
----
+GateBridge does **not** guarantee a fixed number of OS threads. The actual thread
+count depends on:
 
-## 🛠️ API Reference & Usage
+- JVM/G1GC threads
+- Undertow IO threads and worker threads (configured from
+  `Runtime.availableProcessors()`, CPU sets and `PerformanceProfile`)
+- enabled transports (HTTP, WebSocket, Telnet, TCP proxy)
+- the ping scheduler (`ThreadPingScheduler` uses
+  `ThreadManager.newScheduledThreadPool(1, "ping-scheduler-")`)
+- virtual-thread carrier pool(s) on Java 21, and the bounded pool on Java 17
 
-### 1. Starting a Virtual Thread
+Use `jcmd <pid> Thread.print`, `ps -L` or `/proc/<pid>/status` for the real count in a
+given deployment. Older documentation claiming "exactly 9 OS threads" was stale and
+has been removed.
 
-Use `startVirtual` to spawn a lightweight background worker. It is highly recommended to name threads for debugging clarity:
-
-```java
-import hexacloud.core.utils.ThreadManager;
-
-// Anonymous Virtual Thread
-ThreadManager.startVirtual(() -> {
-    System.out.println("Running task in lightweight thread");
-});
-
-// Named Virtual Thread (Recommended)
-ThreadManager.startVirtual("MyWorker", () -> {
-    System.out.println("Running task under 'MyWorker' thread namespace");
-});
-```
-
-### 2. Scheduled Executor Service backed by Virtual Threads
-
-Traditional `ScheduledExecutorService` instances pin platform threads during delayed cycles. `ThreadManager` overrides this by backing the scheduler with a Virtual Thread Factory:
-
-```java
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
-import hexacloud.core.utils.ThreadManager;
-
-// Creates a scheduled pool using virtual threads instead of OS threads
-ScheduledExecutorService scheduler = ThreadManager.newScheduledThreadPool(1, "PingTask");
-
-scheduler.scheduleAtFixedRate(() -> {
-    System.out.println("Checking node health...");
-}, 0, 5, TimeUnit.SECONDS);
-```
-*Benefits:* During the 5-second sleep interval, the physical OS carrier thread is fully released back to the OS pool, reducing CPU idle consumption to `0%`.
-
-### 3. Virtual Thread Pool Executor
-
-For high-throughput, on-demand concurrent task execution (such as handling incoming HTTP request endpoints), use the per-task virtual thread executor:
+## Usage example
 
 ```java
-import java.util.concurrent.ExecutorService;
-import hexacloud.core.utils.ThreadManager;
+import hexacloud.core.utils.concurrent.ThreadManager;
 
-ExecutorService executor = ThreadManager.newVirtualThreadPool();
+ThreadManager.startVirtual("MyWorker", () -> System.out.println("running"));
 
-executor.submit(() -> {
-    // Heavy network or disk E/S task
-    performHeavyTask();
-});
+var scheduler = ThreadManager.newScheduledThreadPool(1, "PingTask");
+scheduler.scheduleAtFixedRate(() -> System.out.println("checking..."), 0, 5, TimeUnit.SECONDS);
+
+var executor = ThreadManager.newVirtualThreadPool();
+executor.submit(() -> performBlockingIo());
 ```
 
----
-
-## 📊 Understanding Thread Footprint in GateBridge
-
-When executing a GateBridge application, checking the OS Thread count (via the DevOps TUI panel or standard OS monitor tools) will display exactly **9 threads** (6 base JVM threads + 3 virtual thread management carrier threads). 
-
-These 3 infrastructure carrier threads act as the scheduling engine for all virtual threads:
-1.  **`ForkJoinPool-1-worker-X`**: The physical carrier thread running your virtual thread code.
-2.  **`ForkJoinPool-1-delayScheduler`**: Handles delayed tasks (`Thread.sleep()`) without locking platform threads.
-3.  **`VirtualThread-unblocker`**: Handles waking up virtual threads parked on blocking socket E/S.
-
-Spawning new virtual workers via `ThreadManager.startVirtual()` will **not** increase the OS Thread count beyond these base carrier threads.
+On Java 21, closing the executor/scheduler shuts down its virtual tasks; on Java 17 the
+overlay's platform threads are daemon threads.

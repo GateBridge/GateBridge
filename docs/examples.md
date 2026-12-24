@@ -47,7 +47,7 @@ public class AppBootstrap {
 
 ## Zero-Configuration Dynamic Startup
 
-If your gateway state is already persisted inside `.state/hexacloud-state.properties`, you can bootstrap the entire monitor and gateway server network with a single line of code:
+If your gateway state is already persisted inside `.state/<clusterName>-state.properties` (for example `.state/production-cluster-state.properties`), you can bootstrap the TUI with a single line of code:
 
 ```java
 import hexacloud.core.tui.TerminalUiFactory;

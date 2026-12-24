@@ -23,10 +23,11 @@ This document is intended for developers and operators deploying the gateway in 
 
 ## 1. Filter chain overview
 
-HTTP requests pass through a filter chain (`HttpFilter`) mounted in `rebuildFilters()`:
+HTTP requests pass through a filter chain (`HttpFilter`) mounted in
+`UndertowHttpTransport.rebuildFilters()`:
 
-- `java/src/hexacloud/infra/server/HttpTransport.java` (JDK HttpServer)
-- `java/src/hexacloud/infra/server/UndertowHttpTransport.java` (Undertow)
+- `java/src/hexacloud/infra/server/UndertowHttpTransport.java` (the only HTTP
+  ingress engine; the former JDK `HttpTransport` was removed)
 
 Built-in filter execution order:
 
@@ -48,7 +49,7 @@ Custom filters registered via `.registerFilter()` are added after built-in filte
 HTTP request authentication is performed by `TokenAuthFilter`:
 
 - **Path:** `java/src/hexacloud/core/server/filter/builtin/TokenAuthFilter.java` (`@Order(30)`)
-- **Header:** `X-Cluster-Token` (constant `HttpHeader.X_CLUSTER_TOKEN` in `java/src/hexacloud/core/utils/network/HttpHeader.java`)
+- **Header:** `X-Cluster-Token`
 - **Validation:** header value is passed to `cluster.authenticate(token)`, which compares it against the `secret` configured in the cluster (`ClusterSecurityManager.authenticate()`).
 - **Invalid/missing result:** `401 Unauthorized` response with body `"401 Unauthorized - Invalid or Missing API Token"` and header `Connection: close`.
 
@@ -73,11 +74,14 @@ Support for token via query string (e.g. `?token=...`) existed in previous versi
 Routes registered as public in `RouteRegistry` skip token verification (`RouteRegistry.isRoutePublic()`):
 
 ```java
-@RouteMapping(value = "/health", isPublic = true)
-public void health(String args, PrintWriter out) { out.println("ok"); }
+@RouteMapping(value = "/status", isPublic = true)
+public void status(String args, PrintWriter out) { out.println("ok"); }
 ```
 
-Path: `java/src/hexacloud/core/server/route/RouteRegistry.java` (method `isRoutePublic`, set `publicRoutes`). See also [section 9](#9-public-endpoints).
+The built-in `/health` and `/ready` endpoints on the HTTP data listener are served
+before the filter chain and do not require a cluster token. Path:
+`java/src/hexacloud/core/server/route/RouteRegistry.java` (method `isRoutePublic`, set
+`publicRoutes`). See also [section 9](#9-public-endpoints).
 
 ### Telnet
 
@@ -94,7 +98,10 @@ Rate limiting is performed by **client IP** (`request.getClientIp()`), scoped pe
 - **Filter:** `RateLimitFilter` (`@Order(20)`) — `java/src/hexacloud/core/server/filter/builtin/RateLimitFilter.java`
 - **Engine:** `RateLimiter` — `java/src/hexacloud/core/utils/network/RateLimiter.java`
 
-Implementation: counter based on a **sliding time window per client** (semantics close to token bucket). Each IP maintains a queue of request timestamps; timestamps outside the window are removed and the request is released while the counter remains below the configured limit.
+Implementation: **sliding time window per client** with bounded memory. Each client
+uses a preallocated `long[]` ring buffer of timestamps (no boxing or queue allocation
+per request). Idle windows are evicted after one window elapses, and the tracked map
+is capped at `gatebridge.rate.limit.max.clients` entries (default `10,000`).
 
 ### Configuration
 
@@ -161,7 +168,7 @@ IP not allowed:
 GateBridge includes `CorsFilter`, registered **always as the first filter in the chain** (order 0, without `@Order` annotation):
 
 - **Path:** `java/src/hexacloud/core/server/filter/builtin/CorsFilter.java`
-- Automatically registered in `HttpTransport.rebuildFilters()` and `UndertowHttpTransport` (with inline optimization when it is the only active filter).
+- Automatically registered first in `UndertowHttpTransport.rebuildFilters()`.
 
 Headers defined on every response:
 
@@ -202,7 +209,8 @@ The path to the properties file can be overridden via `HEXACLOUD_CONFIG_FILE` (e
 ### Secrets rules
 
 1. **Do not persist secrets in plain text.** State files in `.state/<cluster>-state.properties` intentionally exclude sensitive values (secrets and ping headers with tokens). Secrets are kept only in memory/runtime.
-2. **Do not hardcode secrets.** Example in `java/src/hexacloud/application/Main.java` uses `watashi_secretKey` only for development/local.
+2. **Do not hardcode secrets.** The showcase `Main` reads its optional TUI token from
+   `GATEBRIDGE_TUI_TOKEN`; `EdgeMain` reads the admin token from `GB_ADMIN_TOKEN`.
 3. **Provide secrets via environment variables or a secret manager** (Vault, AWS Secrets Manager, etc.) at container/pod initialization time.
 4. **Rotation:** change the environment variable and restart the process, or update at runtime with `cluster.setSecret(...)` (also available via administrative route `/v1/...`). For TLS certificates, use `SslContextPort.reload()` (see section 7).
 
@@ -250,7 +258,8 @@ public class MySslContextPort implements SslContextPort {
 gateway.sslContext(new MySslContextPort(keyStore, keyPassword.toCharArray(), 8443));
 ```
 
-3. Enable TLS on the desired transport (JDK HttpServer or Undertow), passing `sslContextPort` to the transport constructor or builder.
+3. Register the port via `builder.sslContext(new MySslContextPort(...))`. `UndertowHttpTransport` adds the
+   HTTPS listener on `SslContextPort.getSslPort()` using the configured SSL context.
 
 ### Certificate rotation
 
@@ -278,6 +287,10 @@ Routes registered as public bypass authentication. This includes:
 
 - Route root `/` when marked as public via `RouteRegistry.isRoutePublic("/")`.
 - Any route registered with `isPublic = true` in `@RouteMapping`.
+- Built-in data-listener probe endpoints `/health` and `/ready` (always public).
+- The management listener is a separate HTTP server: `/v1/*` and `/metrics` are **not**
+  public and always require the admin token (`Authorization: Bearer <token>` or
+  `X-Admin-Token: <token>`). See `docs/deployment.md` for configuration.
 
 **Risk:** if a sensitive route is accidentally marked public, it will be exposed without token validation. Audit the public route list before deploying to production.
 
@@ -294,7 +307,9 @@ Path: `java/src/hexacloud/core/server/route/RouteRegistry.java` (method `isRoute
 - [ ] Enable TLS/SSL via `SslContextPort` if exposing on public networks
 - [ ] Disable Telnet (`enableTelnet(false)`) on public networks
 - [ ] Review public routes (`isRoutePublic`) — no sensitive routes should be public
-- [ ] Configure `rateLimit()` to prevent abuse
+- [ ] Configure `rateLimit()` to prevent abuse (bounded client windows)
+- [ ] Set `GB_ADMIN_TOKEN` when enabling the management listener; keep it bound to
+      `127.0.0.1` unless remote access is required
 - [ ] Restrict `CorsFilter` origins (`*`) to trusted origins in production
 - [ ] Audit `ExternalAuthFilter` delegated authentication endpoints
 

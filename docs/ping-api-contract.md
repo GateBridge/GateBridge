@@ -15,8 +15,8 @@ The Gateway allows operators to configure a specific health-check protocol per S
 | **`HTTP`** | HTTP GET returns status code `2xx` | Time until response headers read | Parsed from response JSON body |
 | **`WEBSOCKET`**| Successful WS handshake & connection | Time until socket handshake opens | Parsed from first incoming Text message |
 | **`TCP`** | Successful TCP three-way socket connection | Time to establish TCP handshake | Not supported |
-| **`UDP`** | Datagram packet successfully dispatched | Time to send datagram packet | Not supported |
-| **`GRPC`** | gRPC endpoint port is open/reachable | Time to establish TCP port check | Not supported |
+| **`UDP`** | Request datagram sent and a reply datagram received before the timeout | Time until the reply datagram arrives | Not supported |
+| **`GRPC`** | Standard `grpc.health.v1.Health/Check` returns `SERVING` | Time until the gRPC health response arrives | Not supported |
 | **`NONE`** | No active health-check performed | Not monitored (0 ms) | Disabled / Push-Only |
 
 ---
@@ -37,13 +37,13 @@ The Gateway allows operators to configure a specific health-check protocol per S
 
 ### 2.2. WEBSOCKET (WS) Contract
 
-- **Connection:** Standard WebSocket handshake over `ws://` or `wss://`.
+- **Connection:** Standard WebSocket handshake over `ws://` or `wss://` (an `http(s)://` node URL is converted to `ws(s)://`).
 - **Flow:**
-  1. Gateway establishes connection and measures handshake latency.
-  2. Gateway sends a text frame containing `"ping"`.
-  3. Service node optionally responds with a text frame containing the **Telemetry JSON Payload** (same format as HTTP schema above).
-  4. Gateway parses telemetry and closes the connection cleanly.
-- **ONLINE criteria:** WebSocket handshake completes successfully.
+  1. Gateway establishes the connection and measures handshake latency.
+  2. On a successful handshake the node is immediately marked `ONLINE`; the gateway sends a text frame containing `"ping"`.
+  3. A text reply is optional telemetry: if the node sends a JSON text frame before the socket closes, `language`, `cpu` and `ram` are parsed with the HTTP schema.
+  4. The connection is closed cleanly (the gateway closes it after 500 ms if the node stays silent).
+- **ONLINE criteria:** WebSocket handshake completes successfully; health is not blocked on telemetry.
 
 ### 2.3. TCP Contract
 
@@ -52,14 +52,22 @@ The Gateway allows operators to configure a specific health-check protocol per S
 
 ### 2.4. UDP Contract
 
-- **Connection:** Socketless Datagram transmission.
-- **Flow:** Gateway dispatches a 1-byte datagram packet to the node host IP and port.
-- **ONLINE criteria:** Packet is sent successfully without throwing local network or DNS exceptions.
+- **Connection:** UDP datagram request/response.
+- **Flow:**
+  1. Gateway sends the node's `pingPath` text (or `"ping"` when `pingPath` is empty or `"/"`) as a datagram to the node host and port.
+  2. Gateway waits for one reply datagram up to the configured request timeout (`ClusterConfig.HTTP_REQUEST_TIMEOUT`).
+  3. Reply latency is stored as `latencyMs`.
+- **ONLINE criteria:** A reply datagram arrives before the timeout. A silent or unreachable service is marked `OFFLINE`.
 
 ### 2.5. GRPC Contract
 
-- **Connection:** TCP socket connectivity check to verify gRPC server port availability.
-- **ONLINE criteria:** TCP handshake succeeds on the gRPC port.
+- **Connection:** Real gRPC call to the standard `grpc.health.v1.Health/Check` service (`grpc-netty-shaded` transport, `grpc-services` health stub).
+- **Request:** The service name is the node's `pingPath` with its leading `/` removed; an empty path or `"/"` checks overall server health.
+- **TLS:** Plaintext by default; nodes registered with an `https://` or `grpcs://` URL use transport security.
+- **Status mapping:**
+  - `SERVING` → `ONLINE`, latency measured until the response.
+  - Any other health status → `UNSTABLE`.
+  - Connection error, deadline exceeded or unknown service → `OFFLINE`.
 
 ### 2.6. NONE Contract
 
@@ -92,8 +100,9 @@ Instead of the Gateway actively pinging the service node (Pull-based), a service
 ### 4.1. HTTP Push-Based Endpoint
 
 - **Method:** `GET` or `POST`
-- **URL Path:** `/clusters/<clusterName>/telemetry`
-- **Port:** Base gateway port + 1 (e.g. `3001` if base port is `3000`).
+- **URL Path:** `/v1/telemetry`
+- **Listener:** token-protected management listener (`GB_ADMIN_PORT`, default `127.0.0.1:9090`); set `GB_ADMIN_TOKEN` on `EdgeMain` or `gatebridge.admin.token` for the embedded API.
+- **Authentication:** `Authorization: Bearer <token>` or `X-Admin-Token: <token>`. `GET /metrics` is on the same listener.
 - **Query Parameters:**
   - `host` (String, Required): The registered host of the node (e.g. `localhost` or `http://localhost`).
   - `port` (Number, Required): The registered port of the node (e.g. `3004`).
@@ -109,16 +118,25 @@ Instead of the Gateway actively pinging the service node (Pull-based), a service
   
 - **Example Request URL:**
   ```
-  http://localhost:3001/clusters/production-cluster/telemetry?host=localhost&port=3004&cpu=2.5&ram=45.3&language=NodeJS&status=ONLINE
+  http://127.0.0.1:9090/v1/telemetry?host=localhost&port=3004&cpu=2.5&ram=45.3&language=NodeJS&status=ONLINE
   ```
 - **Example Request URL With Custom Event:**
   ```
-  http://localhost:3001/clusters/production-cluster/telemetry?host=localhost&port=3004&event=cache.warmed&protocol=grpc&format=json&detail=products
+  http://127.0.0.1:9090/v1/telemetry?host=localhost&port=3004&event=cache.warmed&protocol=grpc&format=json&detail=products
+  ```
+- **Example Request:**
+  ```
+  curl -H "Authorization: Bearer $GB_ADMIN_TOKEN" \
+    "http://127.0.0.1:9090/v1/telemetry?host=localhost&port=3004&cpu=2.5&ram=45.3&status=ONLINE"
   ```
 - **Example Response:**
   ```
   SUCCESS: Telemetry updated for localhost:3004
   ```
+
+The previous `/clusters/<clusterName>/telemetry` data-port route was replaced by the
+token-protected management endpoint. `gatebridge.admin.legacy.singleport=true` only exists
+as an opt-in compatibility switch for legacy single-port setups.
 
 ### 4.2. Telnet Push-Based Command
 
@@ -143,12 +161,12 @@ Instead of the Gateway actively pinging the service node (Pull-based), a service
 To retrieve the real-time telemetry metrics of all registered nodes in a cluster via an HTTP JSON endpoint, you can query:
 
 - **Method:** `GET`
-- **URL Path:** `/clusters/<clusterName>/get_nodes_json`
-- **Port:** Base gateway port + 1 (e.g. `3001` if base port is `3000`).
-- **Headers:** `X-Cluster-Token: <token_secret>`
-- **Example Request URL:**
+- **URL Path:** `/v1/get_nodes_json`
+- **Listener:** token-protected management listener (`GB_ADMIN_PORT`, default `127.0.0.1:9090`).
+- **Headers:** `Authorization: Bearer <token>` or `X-Admin-Token: <token>` (`GB_ADMIN_TOKEN`).
+- **Example Request:**
   ```
-  http://localhost:3001/clusters/production-cluster/get_nodes_json
+  curl -H "Authorization: Bearer $GB_ADMIN_TOKEN" http://127.0.0.1:9090/v1/get_nodes_json
   ```
 - **Example Response (`application/json`):**
   ```json
