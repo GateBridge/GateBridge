@@ -7,6 +7,7 @@ import hexacloud.core.server.filter.HttpRequest;
 import hexacloud.core.server.filter.HttpResponse;
 import hexacloud.core.utils.common.DebugUtils;
 import hexacloud.core.utils.network.HttpClientPoolConfig;
+import hexacloud.core.utils.network.HttpHeaderNames;
 import hexacloud.core.utils.network.HttpProxyClient;
 import hexacloud.core.utils.network.PooledHttpProxyClient;
 import hexacloud.core.utils.network.ProxyResponse;
@@ -15,23 +16,15 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 public class ReverseProxyService {
     private static final int HTTP_LOCALHOST_PREFIX_LEN = "http://localhost:".length();
 
     private static final int HTTPS_LOCALHOST_PREFIX_LEN = "https://localhost:".length();
-
-    private static final Set<String> HOP_BY_HOP_HEADERS = new HashSet<>(Arrays.asList(
-            "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
-            "te", "trailer", "transfer-encoding", "upgrade", "proxy-connection"));
 
     private static final int STREAM_BUFFER_SIZE = 8192;
 
@@ -107,7 +100,7 @@ public class ReverseProxyService {
             appendHeader(headers, "X-Forwarded-Host", host);
         }
         String scheme = req.getScheme();
-        if (scheme == null || scheme.trim().isEmpty()) {
+        if (scheme == null || scheme.isBlank()) {
             scheme = "http";
         }
         appendHeader(headers, "X-Forwarded-Proto", scheme);
@@ -120,28 +113,29 @@ public class ReverseProxyService {
             // Passive Telemetry extraction: write directly to the selected node
             // (fields are volatile and copied on status replacement) instead of
             // taking the cluster lock and allocating a NodeUpdateResult per request.
-            Double cpuVal = parseHeaderDouble(response.headers(), "X-Telemetry-CPU", "X-Node-CPU");
-            Double ramVal = parseHeaderDouble(response.headers(), "X-Telemetry-RAM", "X-Node-RAM");
+            Map<String, List<String>> upstreamHeaders = response.headers();
+            ResponseHeaderScan scan = scanResponseHeaders(upstreamHeaders);
+            Double cpuVal = firstParsed(scan.cpuPrimary, scan.cpuFallback);
+            Double ramVal = firstParsed(scan.ramPrimary, scan.ramFallback);
 
             if (cpuVal != null) targetNode.setCpuUsage(cpuVal);
             if (ramVal != null) targetNode.setRamUsage(ramVal);
             targetNode.setLatencyMs((int) latencyMs);
 
             int statusCode = response.statusCode();
-            Map<String, List<String>> upstreamHeaders = response.headers();
-            Set<String> connectionTokens = connectionHeaderTokens(upstreamHeaders);
             boolean noBodyStatus = statusCode < 200 || statusCode == 204 || statusCode == 304;
             if (upstreamHeaders != null) {
+                List<String> connectionValues = scan.connectionValues;
                 for (Map.Entry<String, List<String>> entry : upstreamHeaders.entrySet()) {
                     String key = entry.getKey();
                     if (key == null || entry.getValue() == null) {
                         continue;
                     }
-                    String lower = key.toLowerCase(Locale.ROOT);
-                    if (HOP_BY_HOP_HEADERS.contains(lower) || connectionTokens.contains(lower)) {
+                    if (HttpHeaderNames.isHopByHop(key)
+                            || HttpHeaderNames.isConnectionHeaderToken(key, connectionValues)) {
                         continue;
                     }
-                    if ("content-length".equals(lower) && (statusCode < 200 || statusCode == 204)) {
+                    if ("content-length".equalsIgnoreCase(key) && (statusCode < 200 || statusCode == 204)) {
                         continue;
                     }
                     for (String val : entry.getValue()) {
@@ -188,39 +182,54 @@ public class ReverseProxyService {
         }
     }
 
-    private Set<String> connectionHeaderTokens(Map<String, List<String>> headers) {
-        Set<String> tokens = new HashSet<>();
-        if (headers == null) {
-            return tokens;
-        }
-        for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
-            if (entry.getKey() != null && "Connection".equalsIgnoreCase(entry.getKey()) && entry.getValue() != null) {
-                for (String value : entry.getValue()) {
-                    addCommaSeparatedTokens(value, tokens);
-                }
-            }
-        }
-        return tokens;
+    private static final class ResponseHeaderScan {
+        private String cpuPrimary;
+
+        private String cpuFallback;
+
+        private String ramPrimary;
+
+        private String ramFallback;
+
+        private List<String> connectionValues;
     }
 
-    private static void addCommaSeparatedTokens(String value, Set<String> tokens) {
-        if (value == null) {
-            return;
+    private ResponseHeaderScan scanResponseHeaders(Map<String, List<String>> headers) {
+        ResponseHeaderScan scan = new ResponseHeaderScan();
+        if (headers == null || headers.isEmpty()) {
+            return scan;
         }
-        int len = value.length();
-        int start = 0;
-        for (int i = 0; i <= len; i++) {
-            if (i == len || value.charAt(i) == ',') {
-                int s = start;
-                int e = i;
-                while (s < e && value.charAt(s) <= ' ') s++;
-                while (e > s && value.charAt(e - 1) <= ' ') e--;
-                if (s < e) {
-                    tokens.add(value.substring(s, e).toLowerCase(Locale.ROOT));
-                }
-                start = i + 1;
+        for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+            String key = entry.getKey();
+            if (key == null) {
+                continue;
+            }
+            List<String> values = entry.getValue();
+            if (values == null || values.isEmpty()) {
+                continue;
+            }
+            String first = values.get(0);
+            if ("X-Telemetry-CPU".equalsIgnoreCase(key)) {
+                scan.cpuPrimary = first;
+            } else if ("X-Node-CPU".equalsIgnoreCase(key)) {
+                scan.cpuFallback = first;
+            } else if ("X-Telemetry-RAM".equalsIgnoreCase(key)) {
+                scan.ramPrimary = first;
+            } else if ("X-Node-RAM".equalsIgnoreCase(key)) {
+                scan.ramFallback = first;
+            } else if ("Connection".equalsIgnoreCase(key)) {
+                scan.connectionValues = values;
             }
         }
+        return scan;
+    }
+
+    private static Double firstParsed(String primary, String fallback) {
+        Double parsed = parsePercentDouble(primary);
+        if (parsed != null) {
+            return parsed;
+        }
+        return parsePercentDouble(fallback);
     }
 
     private void closeQuietly(InputStream in) {
@@ -229,38 +238,6 @@ public class ReverseProxyService {
                 in.close();
             } catch (Exception ignored) {}
         }
-    }
-
-    /**
-     * Extracts a telemetry double from response headers. Missing headers are a
-     * normal case (backends without telemetry instrumentation) and never log.
-     */
-    private Double parseHeaderDouble(Map<String, List<String>> headers, String primaryName, String fallbackName) {
-        if (headers == null || headers.isEmpty()) {
-            return null;
-        }
-        String primaryValue = null;
-        String fallbackValue = null;
-        for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
-            String key = entry.getKey();
-            if (key == null) {
-                continue;
-            }
-            List<String> vals = entry.getValue();
-            if (vals == null || vals.isEmpty()) {
-                continue;
-            }
-            if (primaryName.equalsIgnoreCase(key)) {
-                primaryValue = vals.get(0);
-            } else if (fallbackName.equalsIgnoreCase(key)) {
-                fallbackValue = vals.get(0);
-            }
-        }
-        Double parsed = parsePercentDouble(primaryValue);
-        if (parsed != null) {
-            return parsed;
-        }
-        return parsePercentDouble(fallbackValue);
     }
 
     private static Double parsePercentDouble(String raw) {

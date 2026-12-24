@@ -3,6 +3,14 @@ package hexacloud.core.server.route;
 import hexacloud.core.utils.common.DebugUtils;
 
 public class RouteRule {
+    private static final int KIND_ALL = 0;
+
+    private static final int KIND_PREFIX = 1;
+
+    private static final int KIND_SINGLE_LEVEL = 2;
+
+    private static final int KIND_EXACT = 3;
+
     private final String host;
 
     private final String pathPattern;
@@ -11,15 +19,42 @@ public class RouteRule {
 
     private final String targetPath;
 
+    private final int pathKind;
+
+    private final String pathPrefix;
+
+    private final String rewritePrefix;
+
     public RouteRule(String host, String pathPattern, String clusterName) {
         this(host, pathPattern, clusterName, null);
     }
 
     public RouteRule(String host, String pathPattern, String clusterName, String targetPath) {
-        this.host = host != null ? host.replaceFirst(":\\d+$", "") : null;
+        this.host = normalizeHost(host);
         this.pathPattern = pathPattern;
         this.clusterName = clusterName;
         this.targetPath = normalizeTargetPath(targetPath);
+        String rewritePrefixValue = null;
+        if (pathPattern != null && pathPattern.endsWith("/**")) {
+            rewritePrefixValue = pathPattern.substring(0, pathPattern.length() - 3);
+        } else if (pathPattern != null && pathPattern.endsWith("/*")) {
+            rewritePrefixValue = pathPattern.substring(0, pathPattern.length() - 2);
+        }
+        this.rewritePrefix = rewritePrefixValue;
+
+        if (pathPattern == null || pathPattern.equals("/**") || pathPattern.equals("/*")) {
+            this.pathKind = KIND_ALL;
+            this.pathPrefix = null;
+        } else if (pathPattern.endsWith("/**")) {
+            this.pathKind = KIND_PREFIX;
+            this.pathPrefix = rewritePrefixValue;
+        } else if (pathPattern.endsWith("/*")) {
+            this.pathKind = KIND_SINGLE_LEVEL;
+            this.pathPrefix = rewritePrefixValue;
+        } else {
+            this.pathKind = KIND_EXACT;
+            this.pathPrefix = pathPattern;
+        }
         DebugUtils.info("[RouteRule] New RouteRule: " + this);
     }
 
@@ -40,13 +75,8 @@ public class RouteRule {
     }
 
     public boolean matches(String requestHost, String requestPath) {
-        String matchedHost = requestHost;
-        if (matchedHost != null) {
-            matchedHost = matchedHost.replaceFirst(":\\d+$", "");
-        }
-
-        if (this.host != null && !this.host.equals("*")) {
-            if (matchedHost == null || !matchedHost.equalsIgnoreCase(this.host)) {
+        if (this.host != null && !"*".equals(this.host)) {
+            if (!hostMatches(requestHost, this.host)) {
                 return false;
             }
         }
@@ -55,31 +85,97 @@ public class RouteRule {
             return false;
         }
 
-        if (this.pathPattern == null || this.pathPattern.equals("/**") || this.pathPattern.equals("/*")) {
+        switch (pathKind) {
+            case KIND_ALL:
+                return true;
+            case KIND_PREFIX:
+                return matchesPrefix(requestPath, pathPrefix);
+            case KIND_SINGLE_LEVEL:
+                return matchesSingleLevel(requestPath, pathPrefix);
+            default:
+                return requestPath.equals(pathPattern);
+        }
+    }
+
+    private static boolean matchesPrefix(String requestPath, String prefix) {
+        int prefixLength = prefix.length();
+        if (requestPath.length() == prefixLength) {
+            return requestPath.equals(prefix);
+        }
+        if (requestPath.length() == prefixLength + 1
+                && requestPath.charAt(prefixLength) == '/'
+                && requestPath.startsWith(prefix)) {
             return true;
         }
+        return requestPath.length() > prefixLength
+                && requestPath.charAt(prefixLength) == '/'
+                && requestPath.startsWith(prefix);
+    }
 
-        String pattern = this.pathPattern;
-        if (pattern.endsWith("/**")) {
-            String prefix = pattern.substring(0, pattern.length() - 3);
-            return requestPath.equals(prefix) || requestPath.equals(prefix + "/") || requestPath.startsWith(prefix + "/");
-        } 
-        
-
-        else if (pattern.endsWith("/*")) {
-            String prefix = pattern.substring(0, pattern.length() - 2);
-            if (requestPath.equals(prefix) || requestPath.equals(prefix + "/")) {
-                return true;
-            }
-            if (requestPath.startsWith(prefix + "/")) {
-                String remainder = requestPath.substring(prefix.length() + 1);
-                return !remainder.contains("/"); // Ensures only 1 level of depth
-            }
+    private static boolean matchesSingleLevel(String requestPath, String prefix) {
+        int prefixLength = prefix.length();
+        if (requestPath.length() == prefixLength
+                && requestPath.startsWith(prefix)) {
+            return true;
+        }
+        if (requestPath.length() == prefixLength + 1
+                && requestPath.charAt(prefixLength) == '/'
+                && requestPath.startsWith(prefix)) {
+            return true;
+        }
+        if (requestPath.length() <= prefixLength
+                || requestPath.charAt(prefixLength) != '/'
+                || !requestPath.startsWith(prefix)) {
             return false;
         }
+        int remainderStart = prefixLength + 1;
+        return requestPath.indexOf('/', remainderStart) < 0;
+    }
 
-        // Exact Match
-        return requestPath.equals(pattern);
+    private static boolean hostMatches(String requestHost, String expectedHost) {
+        if (requestHost == null) {
+            return false;
+        }
+        int expectedLength = expectedHost.length();
+        if (requestHost.equalsIgnoreCase(expectedHost)) {
+            return true;
+        }
+        if (requestHost.length() <= expectedLength + 1
+                || requestHost.charAt(expectedLength) != ':'
+                || !requestHost.regionMatches(true, 0, expectedHost, 0, expectedLength)) {
+            return false;
+        }
+        for (int i = expectedLength + 1; i < requestHost.length(); i++) {
+            char c = requestHost.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String normalizeHost(String value) {
+        if (value == null) {
+            return null;
+        }
+        int length = value.length();
+        int colon = value.lastIndexOf(':');
+        if (colon <= 0 || colon == length - 1) {
+            return value;
+        }
+        for (int i = colon + 1; i < length; i++) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') {
+                return value;
+            }
+        }
+        if (value.charAt(0) == '[' && value.indexOf(']') < colon) {
+            return value.substring(0, colon);
+        }
+        if (value.indexOf(':') != colon) {
+            return value;
+        }
+        return value.substring(0, colon);
     }
 
     public String rewritePath(String requestPath) {
@@ -91,10 +187,8 @@ public class RouteRule {
         }
 
         String remainder = "";
-        if (pathPattern.endsWith("/**")) {
-            remainder = extractRemainder(requestPath, pathPattern.substring(0, pathPattern.length() - 3));
-        } else if (pathPattern.endsWith("/*")) {
-            remainder = extractRemainder(requestPath, pathPattern.substring(0, pathPattern.length() - 2));
+        if (rewritePrefix != null) {
+            remainder = extractRemainder(requestPath, rewritePrefix);
         }
 
         return joinPaths(targetPath, remainder);
@@ -104,20 +198,25 @@ public class RouteRule {
         if (prefix == null || prefix.isEmpty() || prefix.equals("/")) {
             return requestPath;
         }
-        if (requestPath.equals(prefix) || requestPath.equals(prefix + "/")) {
+        int prefixLength = prefix.length();
+        if (requestPath.equals(prefix)) {
             return "";
         }
-        if (requestPath.startsWith(prefix + "/")) {
+        if (requestPath.length() == prefixLength + 1
+                && requestPath.charAt(prefixLength) == '/'
+                && requestPath.startsWith(prefix)) {
+            return "";
+        }
+        if (requestPath.length() > prefixLength
+                && requestPath.charAt(prefixLength) == '/'
+                && requestPath.startsWith(prefix)) {
             return requestPath.substring(prefix.length());
         }
         return "";
     }
 
     private static String joinPaths(String basePath, String remainder) {
-        String base = normalizeTargetPath(basePath);
-        if (base == null) {
-            base = "/";
-        }
+        String base = basePath != null ? basePath : "/";
         if (remainder == null || remainder.isEmpty() || remainder.equals("/")) {
             return base;
         }

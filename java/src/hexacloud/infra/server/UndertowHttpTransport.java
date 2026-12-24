@@ -291,11 +291,14 @@ public class UndertowHttpTransport implements ServerTransport {
     private static final io.undertow.util.AttachmentKey<ConnectionContext> CONNECTION_CONTEXT_KEY = io.undertow.util.AttachmentKey.create(ConnectionContext.class);
 
     io.undertow.connector.ByteBufferPool createByteBufferPool() {
+        // Requests are handled on short-lived virtual threads, so a thread-local
+        // cache would strand one pooled buffer per request until GC. Cache in the
+        // shared pool instead: zero thread-local cache, large global pool.
         return new io.undertow.server.DefaultByteBufferPool(
-                false, 
-                4096, 
-                512, 
-                2, 
+                false,
+                4096,
+                2048,
+                0,
                 0
         );
     }

@@ -1,6 +1,7 @@
 package hexacloud.core.server.route;
 
 import java.util.List;
+import java.util.Locale;
 
 public class PathResolver {
 
@@ -9,9 +10,10 @@ public class PathResolver {
             return new RouteResolution(null, null, false, null, null);
         }
 
+        String upper = registry != null ? path.toUpperCase(Locale.ROOT) : null;
+
         // 1. Direct O(1) Local Route Lookup (Hot path)
         if (registry != null) {
-            String upper = path.toUpperCase();
             if (registry.getRoutes().containsKey(upper)) {
                 return new RouteResolution(null, null, false, upper, null);
             }
@@ -24,7 +26,7 @@ public class PathResolver {
         if (path.contains("//")) {
             matchingPath = collapseSlashes(path);
             if (registry != null) {
-                String upper = matchingPath.toUpperCase();
+                upper = matchingPath.toUpperCase(Locale.ROOT);
                 if (registry.getRoutes().containsKey(upper)) {
                     return new RouteResolution(null, null, false, upper, null);
                 }
@@ -35,7 +37,7 @@ public class PathResolver {
         }
 
         // 2. Resolve local route key using fallback tolerances
-        String localRouteKey = findLocalRouteKey(matchingPath, registry);
+        String localRouteKey = findLocalRouteKey(matchingPath, upper, registry);
         if (localRouteKey != null) {
             return new RouteResolution(null, null, false, localRouteKey, null);
         }
@@ -91,10 +93,10 @@ public class PathResolver {
         return sb.toString();
     }
 
-    private static String findLocalRouteKey(String matchingPath, RouteRegistry registry) {
+    private static String findLocalRouteKey(String matchingPath, String upperPath, RouteRegistry registry) {
         if (registry == null) return null;
 
-        String upper = matchingPath.toUpperCase();
+        String upper = upperPath != null ? upperPath : matchingPath.toUpperCase(Locale.ROOT);
         if (registry.getRoutes().containsKey(upper)) {
             return upper;
         }
@@ -112,8 +114,8 @@ public class PathResolver {
             if (registry.getRoutes().containsKey(unv1)) {
                 return unv1;
             }
-        } else {
-            String withV1 = "/V1" + (upper.startsWith("/") ? upper : "/" + upper);
+        } else if (!upper.isEmpty()) {
+            String withV1 = upper.startsWith("/") ? "/V1" + upper : "/V1/" + upper;
             if (registry.getRoutes().containsKey(withV1)) {
                 return withV1;
             }

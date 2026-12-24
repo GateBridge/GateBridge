@@ -2,7 +2,6 @@ package hexacloud.core.utils.network;
 
 import hexacloud.core.utils.common.DebugUtils;
 
-import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -14,13 +13,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -55,10 +50,6 @@ public class PooledHttpProxyClient implements HttpProxyClient {
     private static final int MAX_HEADER_LINE = 16 * 1024;
 
     private static final int MAX_HEADER_COUNT = 256;
-
-    private static final Set<String> HOP_BY_HOP_HEADERS = new HashSet<>(Arrays.asList(
-            "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
-            "te", "trailer", "transfer-encoding", "upgrade", "proxy-connection"));
 
     private final ConcurrentHashMap<String, EndpointPool> pools = new ConcurrentHashMap<>();
 
@@ -266,10 +257,10 @@ public class PooledHttpProxyClient implements HttpProxyClient {
                 if (key == null || values == null || values.isEmpty()) {
                     continue;
                 }
-                String lower = key.toLowerCase(Locale.ROOT);
-                if ("host".equals(lower) || "content-length".equals(lower) || "expect".equals(lower)
-                        || HOP_BY_HOP_HEADERS.contains(lower)
-                        || isConnectionToken(lower, connectionValues)) {
+                if ("host".equalsIgnoreCase(key) || "content-length".equalsIgnoreCase(key)
+                        || "expect".equalsIgnoreCase(key)
+                        || HttpHeaderNames.isHopByHop(key)
+                        || HttpHeaderNames.isConnectionHeaderToken(key, connectionValues)) {
                     continue;
                 }
                 String joined = joinValues(values);
@@ -316,45 +307,6 @@ public class PooledHttpProxyClient implements HttpProxyClient {
             joined.append(value);
         }
         return joined.toString();
-    }
-
-    private static boolean isConnectionToken(String headerName, List<String> connectionValues) {
-        if (connectionValues == null || connectionValues.isEmpty()) {
-            return false;
-        }
-        for (String value : connectionValues) {
-            if (value == null) {
-                continue;
-            }
-            int len = value.length();
-            int start = 0;
-            for (int i = 0; i <= len; i++) {
-                if (i == len || value.charAt(i) == ',') {
-                    int s = start;
-                    int e = i;
-                    while (s < e && value.charAt(s) <= ' ') s++;
-                    while (e > s && value.charAt(e - 1) <= ' ') e--;
-                    if (e - s == headerName.length()) {
-                        boolean same = true;
-                        for (int k = 0; k < e - s; k++) {
-                            char c = value.charAt(s + k);
-                            if (c >= 'A' && c <= 'Z') {
-                                c = (char) (c + 32);
-                            }
-                            if (c != headerName.charAt(k)) {
-                                same = false;
-                                break;
-                            }
-                        }
-                        if (same) {
-                            return true;
-                        }
-                    }
-                    start = i + 1;
-                }
-            }
-        }
-        return false;
     }
 
     private void copyFixedLength(InputStream body, PooledConnection connection, long remaining) throws IOException {
@@ -413,46 +365,85 @@ public class PooledHttpProxyClient implements HttpProxyClient {
 
     private ProxyResponse readResponse(PooledConnection connection, EndpointPool pool,
                                        String method, int timeoutMs) throws IOException {
-        BufferedInputStream in = connection.in;
         while (true) {
-            String statusLine = connection.readLine(in);
-            if (statusLine == null) {
+            int lineLength = connection.readLine();
+            while (lineLength == 0) {
+                lineLength = connection.readLine();
+            }
+            if (lineLength < 0) {
                 throw new IOException("Upstream closed connection before sending a response");
             }
-            while (statusLine.isEmpty()) {
-                statusLine = connection.readLine(in);
-                if (statusLine == null) {
-                    throw new IOException("Upstream closed connection before sending a response");
+            byte[] line = connection.lineBuffer;
+            int firstSpace = indexOfSpace(line, lineLength, 0);
+            if (firstSpace <= 0) {
+                throw malformedStatusLine(connection, lineLength);
+            }
+            boolean http11 = isHttp11Line(line, firstSpace);
+            int codeStart = firstSpace + 1;
+            while (codeStart < lineLength && line[codeStart] <= ' ') {
+                codeStart++;
+            }
+            int codeEnd = codeStart;
+            while (codeEnd < lineLength && line[codeEnd] > ' ') {
+                codeEnd++;
+            }
+            if (codeEnd == codeStart) {
+                throw malformedStatusLine(connection, lineLength);
+            }
+            int status = 0;
+            for (int i = codeStart; i < codeEnd; i++) {
+                int digit = line[i] - '0';
+                if (digit < 0 || digit > 9) {
+                    throw malformedStatusLine(connection, lineLength);
                 }
-            }
-            int firstSpace = statusLine.indexOf(' ');
-            if (firstSpace < 0) {
-                throw new IOException("Malformed upstream status line: " + statusLine);
-            }
-            String version = statusLine.substring(0, firstSpace);
-            int secondSpace = statusLine.indexOf(' ', firstSpace + 1);
-            String codePart = secondSpace < 0 ? statusLine.substring(firstSpace + 1)
-                    : statusLine.substring(firstSpace + 1, secondSpace);
-            int status;
-            try {
-                status = Integer.parseInt(codePart.trim());
-            } catch (NumberFormatException e) {
-                throw new IOException("Malformed upstream status code: " + statusLine);
+                status = status * 10 + digit;
             }
 
             Map<String, List<String>> responseHeaders = new LinkedHashMap<>();
             int headerCount = 0;
-            String line;
-            while ((line = connection.readLine(in)) != null && !line.isEmpty()) {
+            while (true) {
+                lineLength = connection.readLine();
+                if (lineLength < 0) {
+                    throw new IOException("Upstream closed connection while reading response headers");
+                }
+                if (lineLength == 0) {
+                    break;
+                }
                 if (++headerCount > MAX_HEADER_COUNT) {
                     throw new IOException("Upstream response has too many headers");
                 }
-                int colon = line.indexOf(':');
+                line = connection.lineBuffer;
+                int colon = -1;
+                for (int i = 0; i < lineLength; i++) {
+                    if (line[i] == ':') {
+                        colon = i;
+                        break;
+                    }
+                }
                 if (colon <= 0) {
                     continue;
                 }
-                String name = line.substring(0, colon).trim();
-                String value = line.substring(colon + 1).trim();
+                int nameStart = 0;
+                int nameEnd = colon;
+                while (nameStart < nameEnd && line[nameStart] <= ' ') {
+                    nameStart++;
+                }
+                while (nameEnd > nameStart && line[nameEnd - 1] <= ' ') {
+                    nameEnd--;
+                }
+                int valueStart = colon + 1;
+                int valueEnd = lineLength;
+                while (valueStart < valueEnd && line[valueStart] <= ' ') {
+                    valueStart++;
+                }
+                while (valueEnd > valueStart && line[valueEnd - 1] <= ' ') {
+                    valueEnd--;
+                }
+                if (nameStart == nameEnd) {
+                    continue;
+                }
+                String name = new String(line, nameStart, nameEnd - nameStart, StandardCharsets.ISO_8859_1);
+                String value = new String(line, valueStart, valueEnd - valueStart, StandardCharsets.ISO_8859_1);
                 List<String> values = responseHeaders.get(name);
                 if (values == null) {
                     values = new ArrayList<>(1);
@@ -460,16 +451,12 @@ public class PooledHttpProxyClient implements HttpProxyClient {
                 }
                 values.add(value);
             }
-            if (line == null) {
-                throw new IOException("Upstream closed connection while reading response headers");
-            }
 
             if (status >= 100 && status < 200 && status != 101) {
                 // Skip informational responses (100 Continue, 103 Early Hints, ...) and read the final response.
                 continue;
             }
 
-            boolean http11 = version.equals("HTTP/1.1");
             boolean connectionClose = false;
             boolean connectionKeepAlive = false;
             long responseContentLength = -1;
@@ -478,11 +465,10 @@ public class PooledHttpProxyClient implements HttpProxyClient {
                 String name = entry.getKey();
                 if ("Connection".equalsIgnoreCase(name)) {
                     for (String value : entry.getValue()) {
-                        String lower = value.toLowerCase(Locale.ROOT);
-                        if (lower.contains("close")) {
+                        if (HttpHeaderNames.containsIgnoreCase(value, "close")) {
                             connectionClose = true;
                         }
-                        if (lower.contains("keep-alive")) {
+                        if (HttpHeaderNames.containsIgnoreCase(value, "keep-alive")) {
                             connectionKeepAlive = true;
                         }
                     }
@@ -496,7 +482,7 @@ public class PooledHttpProxyClient implements HttpProxyClient {
                     }
                 } else if ("Transfer-Encoding".equalsIgnoreCase(name)) {
                     for (String value : entry.getValue()) {
-                        if (value.toLowerCase(Locale.ROOT).contains("chunked")) {
+                        if (HttpHeaderNames.containsIgnoreCase(value, "chunked")) {
                             chunked = true;
                         }
                     }
@@ -541,6 +527,26 @@ public class PooledHttpProxyClient implements HttpProxyClient {
                     PooledBodyStream.Mode.UNTIL_CLOSE, -1);
             return new ProxyResponse(status, responseHeaders, bodyStream);
         }
+    }
+
+    private static int indexOfSpace(byte[] line, int length, int from) {
+        for (int i = from; i < length; i++) {
+            if (line[i] == ' ') {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isHttp11Line(byte[] line, int length) {
+        return length == 8
+                && line[0] == 'H' && line[1] == 'T' && line[2] == 'T' && line[3] == 'P'
+                && line[4] == '/' && line[5] == '1' && line[6] == '.' && line[7] == '1';
+    }
+
+    private static IOException malformedStatusLine(PooledConnection connection, int length) {
+        return new IOException("Malformed upstream status line: "
+                + new String(connection.lineBuffer, 0, length, StandardCharsets.ISO_8859_1));
     }
 
     private static final class EndpointPool {
@@ -663,7 +669,7 @@ public class PooledHttpProxyClient implements HttpProxyClient {
             if (mode == Mode.CHUNKED) {
                 return readChunked(b, off, len);
             }
-            int read = connection.in.read(b, off, len);
+            int read = connection.readBody(b, off, len);
             if (read < 0) {
                 finish(false);
                 return -1;
@@ -679,14 +685,14 @@ public class PooledHttpProxyClient implements HttpProxyClient {
             int max = (int) Math.min(len, remaining);
             int read;
             try {
-                read = connection.in.read(b, off, max);
+                read = connection.readBody(b, off, max);
             } catch (IOException e) {
                 finish(false);
                 throw e;
             }
             if (read < 0) {
                 finish(false);
-                return -1;
+                throw new IOException("Upstream closed connection before the declared Content-Length was read");
             }
             remaining -= read;
             if (remaining == 0) {
@@ -700,40 +706,31 @@ public class PooledHttpProxyClient implements HttpProxyClient {
                 return -1;
             }
             if (remaining == 0) {
-                String sizeLine;
+                long chunkSize;
                 try {
-                    sizeLine = connection.readLine(connection.in);
+                    chunkSize = parseChunkSize(connection);
                 } catch (IOException e) {
                     finish(false);
                     throw e;
                 }
-                if (sizeLine == null) {
+                if (chunkSize < 0) {
                     chunkedDone = true;
                     finish(false);
-                    return -1;
-                }
-                int semi = sizeLine.indexOf(';');
-                String hex = (semi >= 0 ? sizeLine.substring(0, semi) : sizeLine).trim();
-                long chunkSize;
-                try {
-                    chunkSize = Long.parseLong(hex, 16);
-                } catch (NumberFormatException e) {
-                    finish(false);
-                    throw new IOException("Malformed chunk size from upstream: " + sizeLine);
+                    throw new IOException("Upstream closed connection before the chunked body terminated");
                 }
                 if (chunkSize == 0) {
-                    String trailer;
+                    int trailerLength;
                     try {
                         // Consume optional trailers and the terminating empty line.
                         do {
-                            trailer = connection.readLine(connection.in);
-                        } while (trailer != null && !trailer.isEmpty());
+                            trailerLength = connection.readLine();
+                        } while (trailerLength > 0);
                     } catch (IOException e) {
                         finish(false);
                         throw e;
                     }
                     chunkedDone = true;
-                    finish(reusable && trailer != null);
+                    finish(reusable && trailerLength == 0);
                     return -1;
                 }
                 remaining = chunkSize;
@@ -741,7 +738,7 @@ public class PooledHttpProxyClient implements HttpProxyClient {
             int max = (int) Math.min(len, remaining);
             int read;
             try {
-                read = connection.in.read(b, off, max);
+                read = connection.readBody(b, off, max);
             } catch (IOException e) {
                 finish(false);
                 throw e;
@@ -753,8 +750,8 @@ public class PooledHttpProxyClient implements HttpProxyClient {
             remaining -= read;
             if (remaining == 0) {
                 try {
-                    int cr = connection.in.read();
-                    int lf = connection.in.read();
+                    int cr = connection.readBodyByte();
+                    int lf = connection.readBodyByte();
                     if (cr != '\r' || lf != '\n') {
                         finish(false);
                         throw new IOException("Malformed chunk terminator from upstream");
@@ -765,6 +762,42 @@ public class PooledHttpProxyClient implements HttpProxyClient {
                 }
             }
             return read;
+        }
+
+        private static long parseChunkSize(PooledConnection connection) throws IOException {
+            int lineLength = connection.readLine();
+            if (lineLength < 0) {
+                return -1;
+            }
+            byte[] line = connection.lineBuffer;
+            int end = lineLength;
+            for (int i = 0; i < lineLength; i++) {
+                if (line[i] == ';') {
+                    end = i;
+                    break;
+                }
+            }
+            int start = 0;
+            while (start < end && line[start] <= ' ') {
+                start++;
+            }
+            while (end > start && line[end - 1] <= ' ') {
+                end--;
+            }
+            if (start == end) {
+                throw new IOException("Malformed chunk size from upstream: "
+                        + new String(line, 0, lineLength, StandardCharsets.ISO_8859_1));
+            }
+            long value = 0;
+            for (int i = start; i < end; i++) {
+                int digit = Character.digit(line[i], 16);
+                if (digit < 0 || value > (Long.MAX_VALUE - digit) / 16) {
+                    throw new IOException("Malformed chunk size from upstream: "
+                            + new String(line, 0, lineLength, StandardCharsets.ISO_8859_1));
+                }
+                value = (value << 4) + digit;
+            }
+            return value;
         }
 
         private void finish(boolean reuseConnection) {
@@ -794,7 +827,7 @@ public class PooledHttpProxyClient implements HttpProxyClient {
     private static final class PooledConnection {
         Socket socket;
 
-        final BufferedInputStream in;
+        final InputStream rawIn;
 
         final BufferedOutputStream out;
 
@@ -802,11 +835,17 @@ public class PooledHttpProxyClient implements HttpProxyClient {
 
         final byte[] ioBuffer = new byte[READ_BUFFER_SIZE];
 
+        final byte[] readBuf = new byte[READ_BUFFER_SIZE];
+
         byte[] lineBuffer = new byte[1024];
 
         final byte[] readSingleByte = new byte[1];
 
         int writePos;
+
+        int readPos;
+
+        int readLimit;
 
         long lastUsedNanos;
 
@@ -816,7 +855,7 @@ public class PooledHttpProxyClient implements HttpProxyClient {
 
         PooledConnection(Socket socket) throws IOException {
             this.socket = socket;
-            this.in = new BufferedInputStream(socket.getInputStream(), READ_BUFFER_SIZE);
+            this.rawIn = socket.getInputStream();
             this.out = new BufferedOutputStream(socket.getOutputStream(), WRITE_BUFFER_SIZE);
             this.lastUsedNanos = System.nanoTime();
         }
@@ -825,16 +864,54 @@ public class PooledHttpProxyClient implements HttpProxyClient {
             return now - lastUsedNanos > IDLE_TIMEOUT_NANOS;
         }
 
-        String readLine(BufferedInputStream input) throws IOException {
+        private int fillReadBuffer() throws IOException {
+            while (true) {
+                int count = rawIn.read(readBuf, 0, readBuf.length);
+                if (count < 0) {
+                    readPos = 0;
+                    readLimit = 0;
+                    return -1;
+                }
+                if (count > 0) {
+                    readPos = 0;
+                    readLimit = count;
+                    return count;
+                }
+            }
+        }
+
+        int readBodyByte() throws IOException {
+            if (readPos >= readLimit && fillReadBuffer() < 0) {
+                return -1;
+            }
+            return readBuf[readPos++] & 0xFF;
+        }
+
+        int readBody(byte[] destination, int offset, int length) throws IOException {
+            if (length == 0) {
+                return 0;
+            }
+            if (readPos < readLimit) {
+                int available = readLimit - readPos;
+                int copy = Math.min(available, length);
+                System.arraycopy(readBuf, readPos, destination, offset, copy);
+                readPos += copy;
+                return copy;
+            }
+            return rawIn.read(destination, offset, length);
+        }
+
+        // Returns the line length in lineBuffer, or -1 on EOF with no bytes read.
+        int readLine() throws IOException {
             int len = 0;
             while (true) {
-                int b = input.read();
-                if (b < 0) {
+                if (readPos >= readLimit && fillReadBuffer() < 0) {
                     if (len == 0) {
-                        return null;
+                        return -1;
                     }
                     break;
                 }
+                int b = readBuf[readPos++] & 0xFF;
                 if (b == '\n') {
                     break;
                 }
@@ -850,7 +927,7 @@ public class PooledHttpProxyClient implements HttpProxyClient {
                 }
                 lineBuffer[len++] = (byte) b;
             }
-            return new String(lineBuffer, 0, len, StandardCharsets.ISO_8859_1);
+            return len;
         }
 
         void closeQuietly() {

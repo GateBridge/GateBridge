@@ -15,7 +15,16 @@ public class UndertowHttpResponseImpl implements HttpResponse {
 
     private static HttpString getHttpString(String name) {
         if (name == null) return null;
-        return HTTP_STRING_CACHE.computeIfAbsent(name, HttpString::tryFromString);
+        HttpString cached = HTTP_STRING_CACHE.get(name);
+        if (cached != null) {
+            return cached;
+        }
+        HttpString created = HttpString.tryFromString(name);
+        if (created == null) {
+            return null;
+        }
+        HttpString previous = HTTP_STRING_CACHE.putIfAbsent(name, created);
+        return previous != null ? previous : created;
     }
 
     private final HttpServerExchange exchange;
