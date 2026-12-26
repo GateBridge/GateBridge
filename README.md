@@ -500,7 +500,9 @@ Compile and start the interactive terminal console (development showcase):
 
 Published open-loop container measurements and methodology:
 [Benchmarks](docs/benchmarks/README.md). The canonical harness is
-`scripts/bench_docker.sh` (`wrk2`, isolated containers, explicit `GB_PROFILE`).
+`scripts/bench_docker.sh` (`wrk2`, isolated containers, explicit `GB_PROFILE`);
+`scripts/bench_compare.sh` runs the same-host side-by-side comparison against
+Spring Cloud Gateway and nginx (`docker-compose.compare.yml`).
 
 ---
 

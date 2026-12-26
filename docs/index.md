@@ -18,7 +18,7 @@ For internals, concurrency, request lifecycles and contributor standards, see th
 - [Examples](examples.md) — practical bootstrap and event wiring patterns for GateBridge.
 - [Logging System](logging.md) — how to integrate logging adapters (like Log4j2), log levels, and TUI redirection.
 - [Security Guide](security.md) — authentication, rate limiting, IP restriction, CORS, secrets, TLS/SSL, Telnet surface, management auth and public endpoints.
-- [Benchmarks](benchmarks/README.md) — methodology and published runs; see the [2026-12-23 pooled-client benchmark](benchmarks/2026-12-23-pooled-client.md) (latest), [2026-12-22 reference benchmark](benchmarks/2026-12-22-1gb-balanced.md) and [diagnosis](benchmarks/2026-12-22-diagnosis.md).
+- [Benchmarks](benchmarks/README.md) — methodology and published runs; see the [2026-12-24 competitive comparison](benchmarks/2026-12-24-competitive-comparison.md) (latest: GateBridge vs Spring Cloud Gateway vs nginx), [2026-12-24 optimized-proxy](benchmarks/2026-12-24-optimized-proxy.md) and [2026-12-23 pooled-client](benchmarks/2026-12-23-pooled-client.md) reports, plus the [2026-12-22 reference](benchmarks/2026-12-22-1gb-balanced.md) and [diagnosis](benchmarks/2026-12-22-diagnosis.md).
 - [Build, CI & Release](build-workflow.md) — Java 17/21 profiles, overlay, `ci.yml`, JitPack and release flow.
 - [Monitoring](operations/monitoring.md) — `/health`, `/ready`, `/metrics`, `/v1/*` and admin token.
 - [Scope & Technical Debt Audit](scope-audit.md) — closed scope (existing feature set), what is genuinely broken/incoherent, technical debt and cleanup order.

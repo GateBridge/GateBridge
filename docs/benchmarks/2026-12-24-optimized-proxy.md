@@ -42,7 +42,9 @@ Tail latency is now close to the direct upstream path: at 30k the gateway adds
 > 1 GiB memory limits, per-container sysctls, 512 MB heap, same harness) are identical.
 > Because the earlier run had the more favorable host tuning, the improvements above
 > are conservative; still, treat cross-day comparisons as directional and the same-day
-> intermediate run below as the direct attribution for the last change.
+> intermediate run below as the direct attribution for the last change. The
+> same-condition SCG/nginx comparison is in the
+> [2026-12-24 competitive comparison](2026-12-24-competitive-comparison.md).
 
 ## 1. What changed
 
@@ -156,10 +158,10 @@ stayed around 35 MB within the 257 MB currently committed region; max heap is 51
   before.
 - **Remaining limits:** this is a 2 × 20 s run on one host with stock (untuned) host
   settings; the 5-run × 60 s tuned reference protocol was not repeated in full. The
-  Spring Cloud Gateway / nginx comparison runs from 2026-12-22 were not re-run, so no
-  new head-to-head claim is made here; the current numbers should be treated as a
-  strong improvement over GateBridge's own previous measurements under the same
-  container harness.
+  same-host comparison against Spring Cloud Gateway and nginx was re-run in the
+  [2026-12-24 competitive comparison](2026-12-24-competitive-comparison.md): along with
+  this report's parity with the direct path, GateBridge matches nginx p99 through 100k
+  offered and stays ahead of SCG at every rate measured.
 
 ## 6. Reproduction
 

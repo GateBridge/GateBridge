@@ -347,9 +347,11 @@ and documented, not to shrink the product to an HTTP-only proxy.
    client parser/reuse/retry paths, route rule/path resolution, response-header scanning
    and reverse proxy service, TUI prompts, node/screen renderers, `NodeView`,
    `ExternalAuthFilter`, `EdgeMain` parsing/help, and `HttpHeaderNames`; plus the
-   `TuiPrompts`/renderer tests increased `src-tui` coverage. Full `verify` coverage
-   measures 74.28% line / 74.74% instruction / 59.40% branch on Java 21 and 75.69% line /
-   76.01% instruction / 59.63% branch with the Java 17 profile.
+   `TuiPrompts`/renderer tests increased `src-tui` coverage. At the gate change the
+   full `verify` coverage measured 74.28% line / 74.74% instruction / 59.40% branch on
+   Java 21 and 75.69% line / 76.01% instruction / 59.63% branch with the Java 17 profile;
+   after the additional tests in §9.2–§9.3 it is 76.75% line / 76.99% instruction /
+   61.36% branch (Java 21) and 78.18% line / 78.27% instruction / 61.59% branch (Java 17).
 4. **Test flakiness:** `IngressRoutingIT` now allocates ephemeral backend ports and
    gateway ports in 20000–29999, avoiding ephemeral-port collisions on Linux.
 5. **Checkstyle:** fixed the remaining violations; `verify` reports 0 violations.
@@ -370,11 +372,40 @@ and documented, not to shrink the product to an HTTP-only proxy.
   [docs/benchmarks/2026-12-24-optimized-proxy.md](benchmarks/2026-12-24-optimized-proxy.md).
 - **Caveat:** the final run used the host's stock settings (`powersave` governor,
   tuned sysctls not applied) rather than the tuned 2026-12-22/23 environment; container
-  isolation, cpusets, memory limits and heap were unchanged. The 2026-12-22 SCG/nginx
-  comparison was not re-run.
-- **Verification:** `mvn -B clean verify` (JDK 21, OWASP enabled) passes with 246 unit
+  isolation, cpusets, memory limits and heap were unchanged. The SCG/nginx comparison
+  was re-run same-day in one harness under those same stock settings (§9.3).
+- **Verification:** `mvn -B clean verify` (JDK 21, OWASP enabled) passes with 270 unit
   tests + 74 integration tests, 0 failures, 0 checkstyle violations, all coverage
-  checks met (74.28% line / 74.74% instruction / 59.40% branch), and 0 vulnerabilities.
-  `mvn -B clean verify -Pjava17 -Ddependency-check.skip=true` passes the same 246 + 74
-  tests and gates on the Java 17 overlay (75.69% line / 76.01% instruction / 59.63%
+  checks met (76.75% line / 76.99% instruction / 61.36% branch), and 0 vulnerabilities.
+  `mvn -B clean verify -Pjava17 -Ddependency-check.skip=true` passes the same 270 + 74
+  tests and gates on the Java 17 overlay (78.18% line / 78.27% instruction / 61.59%
   branch). `./scripts/smoke_edge.sh` passes against the packaged edge JAR.
+
+### 9.3 Performance — competitive comparison (GateBridge vs Spring Cloud Gateway vs nginx)
+
+- **Harness:** `scripts/bench_compare.sh` + `docker-compose.compare.yml` runs `direct`,
+  GateBridge (`BALANCED_1GB`), Spring Cloud Gateway 2023.0.3 / Spring Boot 3.3.5
+  (`docker/scg-bench/`, one `StripPrefix=1` route) and nginx (`docker/nginx-bench.conf`,
+  keepalive 500) on the same host with disjoint cpusets (upstream `0-1`, proxy `2-7`,
+  loadgen `8-11`), 1 GiB memory limits, 256 B payload and interleaved 2 × 20 s runs
+  (target order reversed on rep 2), plus warm-up, 5 s telemetry, RSS/cgroup and G1 GC
+  logs. 9 offered rates (5k–120k) × 4 targets × 2 reps = 72 runs, 0 errors.
+- **Results (2026-12-24, `results/compare-20261224-165739/`):** GateBridge p99 **2.14 ms**
+  at 30k, **2.62 ms** at 60k, **3.40 ms** at 100k and 13.36 ms at 120k; SCG p99 2.97 ms
+  at 30k, 6.58 ms at 60k, then saturates (190.8 ms at 80k, 4.3–6.3 s at 100k–120k while
+  delivering only ~81.5k RPS); nginx p99 2.33 ms at 30k, 2.72 ms at 60k, 3.51 ms at
+  100k and 3.63 ms at 120k, with 117k RPS at 120k. GateBridge uses ~2× fewer CPU-seconds
+  per request than SCG and 25% less memory (cgroup peak 359 vs 481 MiB), while using
+  ~1.6–2.3× more CPU and ~6.7× more memory than nginx. Full report:
+  [docs/benchmarks/2026-12-24-competitive-comparison.md](benchmarks/2026-12-24-competitive-comparison.md).
+- **Test additions:** `ClusterControllerTest` (all `/v1/*` routes, 9 tests),
+  `PathUtilsTest` (directory/JAR/classpath scanning, 6 tests) and 9 additional
+  `LocalGatewayAdapterTest` cases covering admin configuration, scheduler lifecycle,
+  node management, validation, `authService`, profiles/TCP/scan packages and
+  start/stop. `LocalGatewayAdapterTest` now isolates `hexacloud.state.dir` per test, so
+  persisted `.state` files from earlier runs cannot leak into cluster assertions.
+- **Verification:** `mvn -B clean verify` (JDK 21, OWASP enabled): 270 unit + 74
+  integration tests, 0 failures/errors, checkstyle 0, coverage 76.75% line / 76.99%
+  instruction / 61.36% branch, 0 vulnerabilities. `mvn -B clean verify -Pjava17
+  -Ddependency-check.skip=true`: same 270 + 74 tests, coverage 78.18% line / 78.27%
+  instruction / 61.59% branch. `./scripts/smoke_edge.sh` and `git diff --check` pass.

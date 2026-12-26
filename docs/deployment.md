@@ -260,6 +260,9 @@ The benchmark harness is separate from production:
 
 - `Dockerfile.bench`, `docker-compose.bench.yml`, `scripts/bench_docker.sh` — canonical
   container benchmark harness (`BenchMain`, excluded from the runtime JARs)
+- `docker-compose.compare.yml`, `scripts/bench_compare.sh`, `docker/nginx-bench.conf`,
+  `docker/scg-bench/` — same-host side-by-side comparison against Spring Cloud Gateway
+  and nginx (isolated cpusets, interleaved runs, telemetry)
 - `docker/docker-compose.sut.yml`, `docker/bench.sh`, `docker/prepare_host.sh` — SUT
   helpers for the comparison runs
 

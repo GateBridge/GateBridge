@@ -1,0 +1,32 @@
+gatebridge /proc/1/status:
+VmSize:	 4618996 kB
+VmHWM:	  383376 kB
+VmRSS:	  376308 kB
+Threads:	39
+gatebridge cgroup memory.peak / memory.current:
+376520704
+370139136
+scg /proc/1/status:
+VmSize:	 4378388 kB
+VmHWM:	  507768 kB
+VmRSS:	  503540 kB
+Threads:	34
+scg cgroup memory.peak / memory.current:
+504446976
+500523008
+nginx /proc/1/status:
+VmSize:	   10468 kB
+VmHWM:	    5880 kB
+VmRSS:	    5880 kB
+Threads:	1
+nginx cgroup memory.peak / memory.current:
+56336384
+52195328
+upstream /proc/1/status:
+VmSize:	 3210844 kB
+VmHWM:	  358888 kB
+VmRSS:	  347296 kB
+Threads:	22
+upstream cgroup memory.peak / memory.current:
+347774976
+340836352

@@ -33,13 +33,20 @@ public enum PerformanceProfile {
      *   <li>Max connections per non-HTTP transport: 2,500</li>
      * </ul>
      *
-     * <p>Measured (2026-12-22 official benchmark, 3 P-cores, 256 B payload, 256
-     * connections, {@code -Xms256m -Xmx512m}): 29,840 RPS at 30,000 offered
-     * (99.5% of target), p50 1.89 ms, p99 17.31 ms, RSS 647-667 MiB. Saturation
-     * ceiling on the same host is about 41,000 RPS. The RSS footprint leaves no
-     * room for a co-located JVM in a 1 GiB container or pod: deploy this profile
-     * as a gateway-only workload, or raise the memory limit before co-locating
-     * other services. See {@code docs/benchmarks/2026-12-22-1gb-balanced.md}.</p>
+     * <p>Measured (2026-12-24 same-host comparisons and saturation sweep, 3 P-cores,
+     * 256 B payload, 256 connections, {@code -Xms256m -Xmx512m}): 29,527 RPS at
+     * 30,000 offered with p50 1.06 ms and p99 2.14 ms (2.12 ms in the optimized-proxy
+     * run); 98,405 RPS at 100,000 offered with p50 1.42 ms and p99 3.40 ms; 117,060 RPS
+     * at 120,000 offered with p99 13.36 ms. In the same harness, p99 is within
+     * 0.7 ms of nginx through 100,000 offered (lower at 5k, 30k-60k and 100k) and
+     * well below Spring Cloud Gateway at every rate.
+     * Peak RSS is 374-381 MiB (cgroup peak ~359 MiB), down from 647-667 MiB before the
+     * 2026-12-24 proxy optimizations, with 0 Full GCs. The saturation sweep sustained
+     * ~116k RPS at 120,000 offered and ~145k RPS at 150,000 offered (p99 33.95 ms), then
+     * degraded at 180,000 (168k RPS, p99 75.39 ms) and collapsed at 200,000 (p50
+     * 349.70 ms). About 600 MiB of a 1 GiB container remains for the OS and other
+     * processes; deploy this profile as a gateway-only workload for latency-sensitive
+     * traffic. See {@code docs/benchmarks/2026-12-24-competitive-comparison.md}.</p>
      */
     BALANCED_1GB(500, 2500, 64, 2500, 5000, 64 * 1024, 60000, 60000),
 

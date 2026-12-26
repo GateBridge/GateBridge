@@ -106,4 +106,5 @@ JitPack builds Java 21 by default (`mvn install -Pjava21 -DskipTests`) and uses 
 The TUI is optional (`java/src-tui`, `tui4j` dependency) and is not part of the
 headless edge daemon. `BenchMain` and the in-JVM benchmark runner are excluded from the
 library and edge JARs; use the container harness in `scripts/bench_docker.sh` for
-benchmarks (see `docs/benchmarks/README.md`).
+benchmarks and `scripts/bench_compare.sh` for the same-host comparison against Spring
+Cloud Gateway and nginx (see `docs/benchmarks/README.md`).

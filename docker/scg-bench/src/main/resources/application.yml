@@ -1,0 +1,19 @@
+server:
+  port: 4001
+
+spring:
+  main:
+    banner-mode: off
+  cloud:
+    gateway:
+      routes:
+        - id: proxy
+          uri: http://upstream:3001
+          predicates:
+            - Path=/proxy/**
+          filters:
+            - StripPrefix=1
+
+logging:
+  level:
+    root: WARN
